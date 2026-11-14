@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -15,6 +15,15 @@ from cyberbrain.cognition.prediction import (
 )
 from cyberbrain.dreaming.retriever import QdrantEvidenceRetriever
 from cyberbrain.memory.service import MemoryService
+from cyberbrain.schemas.models import utc_now
+
+
+def _recent_start() -> datetime:
+    # Predictions must be recorded near real-time (see
+    # PredictionLearningService.record_prediction): the base time for these
+    # tests is ten minutes ago, so every derived event_time stays inside
+    # the accepted window while preserving relative ordering.
+    return utc_now() - timedelta(minutes=10)
 
 
 class FakeEmbedding:
@@ -126,7 +135,7 @@ def learning() -> tuple[PredictionLearningService, MemoryService, FakeRepository
 
 def test_prediction_is_canonical_episode_with_self_provenance(learning) -> None:
     service, _memory, _repository = learning
-    event_time = datetime(2026, 9, 7, 1, 0, tzinfo=UTC)
+    event_time = _recent_start()
 
     record = service.record_prediction(
         expected_outcome="The validation suite will pass.",
@@ -170,7 +179,7 @@ def test_outcome_derives_confidence_weighted_prediction_error(
         expected_outcome="Deployment will start cleanly.",
         confidence=0.8,
         session_id="session-1",
-        event_time=datetime(2026, 9, 7, 1, 0, tzinfo=UTC),
+        event_time=_recent_start(),
         agent="agent-a",
         project="CyberBrain",
         topic="deployment",
@@ -180,7 +189,7 @@ def test_outcome_derives_confidence_weighted_prediction_error(
         prediction_id=prediction.id,
         observed_outcome="Observed deployment result.",
         assessment=assessment,
-        event_time=datetime(2026, 9, 7, 1, 5, tzinfo=UTC),
+        event_time=_recent_start() + timedelta(minutes=5),
     )
 
     cognition = outcome.context["cognition"]
@@ -196,7 +205,7 @@ def test_outcome_required_agent_must_match_prediction_identity(learning) -> None
         expected_outcome="The task completes.",
         confidence=0.65,
         session_id="session-trusted-agent",
-        event_time=datetime(2026, 9, 7, 1, 0, tzinfo=UTC),
+        event_time=_recent_start(),
         agent="agent-a",
         project="CyberBrain",
         topic="trusted-agent",
@@ -207,7 +216,7 @@ def test_outcome_required_agent_must_match_prediction_identity(learning) -> None
             prediction_id=prediction.id,
             observed_outcome="The task completed.",
             assessment=PredictionAssessment.CONFIRMED,
-            event_time=datetime(2026, 9, 7, 1, 5, tzinfo=UTC),
+            event_time=_recent_start() + timedelta(minutes=5),
             required_agent="agent-b",
         )
 
@@ -215,7 +224,7 @@ def test_outcome_required_agent_must_match_prediction_identity(learning) -> None
         prediction_id=prediction.id,
         observed_outcome="The task completed.",
         assessment=PredictionAssessment.CONFIRMED,
-        event_time=datetime(2026, 9, 7, 1, 5, tzinfo=UTC),
+        event_time=_recent_start() + timedelta(minutes=5),
         required_agent="agent-a",
     )
     assert outcome.agent == "agent-a"
@@ -227,7 +236,7 @@ def test_outcome_inherits_prediction_identity_context(learning) -> None:
         expected_outcome="The task completes.",
         confidence=0.65,
         session_id="session-origin",
-        event_time=datetime(2026, 9, 7, 1, 0, tzinfo=UTC),
+        event_time=_recent_start(),
         channel="mcp",
         agent="agent-origin",
         project="Project A",
@@ -240,7 +249,7 @@ def test_outcome_inherits_prediction_identity_context(learning) -> None:
         prediction_id=prediction.id,
         observed_outcome="The task failed.",
         assessment="contradicted",
-        event_time=datetime(2026, 9, 7, 1, 10, tzinfo=UTC),
+        event_time=_recent_start() + timedelta(minutes=10),
     )
 
     assert outcome.session_id == prediction.session_id
@@ -258,7 +267,7 @@ def test_resolve_rejects_non_prediction_episode(learning) -> None:
     ordinary = memory.store(
         content="ordinary observation",
         session_id="session-1",
-        event_time=datetime(2026, 9, 7, 1, 0, tzinfo=UTC),
+        event_time=_recent_start(),
     )
 
     with pytest.raises(ValueError, match="not a prediction"):
@@ -266,7 +275,7 @@ def test_resolve_rejects_non_prediction_episode(learning) -> None:
             prediction_id=ordinary.id,
             observed_outcome="nothing to resolve",
             assessment="indeterminate",
-            event_time=datetime(2026, 9, 7, 1, 5, tzinfo=UTC),
+            event_time=_recent_start() + timedelta(minutes=5),
         )
 
 
@@ -278,7 +287,7 @@ def test_resolve_rejects_unknown_prediction(learning) -> None:
             prediction_id=uuid4(),
             observed_outcome="unknown",
             assessment="indeterminate",
-            event_time=datetime(2026, 9, 7, 1, 5, tzinfo=UTC),
+            event_time=_recent_start() + timedelta(minutes=5),
         )
 
 
@@ -290,7 +299,7 @@ def test_prediction_confidence_must_be_bounded(learning) -> None:
             expected_outcome="Impossible confidence.",
             confidence=1.1,
             session_id="session-1",
-            event_time=datetime(2026, 9, 7, 1, 0, tzinfo=UTC),
+            event_time=_recent_start(),
         )
 
 
@@ -300,14 +309,14 @@ def test_dreaming_evidence_preserves_cognition_context(learning) -> None:
         expected_outcome="A check will pass.",
         confidence=0.7,
         session_id="session-1",
-        event_time=datetime(2026, 9, 7, 1, 0, tzinfo=UTC),
+        event_time=_recent_start(),
         topic="validation",
     )
     outcome = service.record_outcome(
         prediction_id=prediction.id,
         observed_outcome="The check failed.",
         assessment="contradicted",
-        event_time=datetime(2026, 9, 7, 1, 5, tzinfo=UTC),
+        event_time=_recent_start() + timedelta(minutes=5),
     )
 
     point = repository.retrieve("cyberbrain_episodic", outcome.id)
@@ -323,7 +332,7 @@ def test_dreaming_evidence_preserves_cognition_context(learning) -> None:
 
 def test_outcome_cannot_precede_prediction(learning) -> None:
     service, _memory, _repository = learning
-    start = datetime(2026, 9, 7, 1, 0, tzinfo=UTC)
+    start = _recent_start()
     prediction = service.record_prediction(
         expected_outcome="The action completes.",
         confidence=0.6,
@@ -342,7 +351,7 @@ def test_outcome_cannot_precede_prediction(learning) -> None:
 
 def test_observe_summarizes_latest_outcome_per_prediction(learning) -> None:
     service, _memory, _repository = learning
-    start = datetime(2026, 9, 7, 1, 0, tzinfo=UTC)
+    start = _recent_start()
 
     first = service.record_prediction(
         expected_outcome="First prediction succeeds.",
@@ -393,7 +402,7 @@ def test_observe_summarizes_latest_outcome_per_prediction(learning) -> None:
 
 def test_observe_filters_prediction_population(learning) -> None:
     service, _memory, _repository = learning
-    start = datetime(2026, 9, 7, 1, 0, tzinfo=UTC)
+    start = _recent_start()
 
     service.record_prediction(
         expected_outcome="Project A prediction.",
@@ -438,7 +447,7 @@ def test_observe_marks_possible_truncation(learning) -> None:
         expected_outcome="One prediction.",
         confidence=0.5,
         session_id="session-1",
-        event_time=datetime(2026, 9, 7, 1, 0, tzinfo=UTC),
+        event_time=_recent_start(),
     )
 
     observation = service.observe(limit=1)
@@ -458,7 +467,7 @@ def test_calibration_samples_use_latest_outcome_and_exclude_indeterminate(
     learning,
 ) -> None:
     service, _memory, _repository = learning
-    start = datetime(2026, 9, 7, 1, 0, tzinfo=UTC)
+    start = _recent_start()
 
     first = service.record_prediction(
         expected_outcome="First prediction.",
@@ -506,7 +515,7 @@ def test_calibration_samples_use_latest_outcome_and_exclude_indeterminate(
 
 def test_pending_lists_only_unresolved_predictions_in_time_order(learning) -> None:
     service, _memory, _repository = learning
-    start = datetime(2026, 9, 7, 1, 0, tzinfo=UTC)
+    start = _recent_start()
 
     first = service.record_prediction(
         expected_outcome="First unresolved prediction.",
@@ -552,7 +561,7 @@ def test_pending_lists_only_unresolved_predictions_in_time_order(learning) -> No
 
 def test_pending_respects_filters_and_result_limit(learning) -> None:
     service, _memory, _repository = learning
-    start = datetime(2026, 9, 7, 1, 0, tzinfo=UTC)
+    start = _recent_start()
 
     service.record_prediction(
         expected_outcome="Agent A prediction 1.",
@@ -607,7 +616,7 @@ def test_pending_marks_incomplete_when_scan_limit_is_reached(learning) -> None:
         expected_outcome="One prediction.",
         confidence=0.5,
         session_id="session-1",
-        event_time=datetime(2026, 9, 7, 1, 0, tzinfo=UTC),
+        event_time=_recent_start(),
     )
 
     pending = service.pending(scan_limit=1)
@@ -627,7 +636,7 @@ def test_pending_rejects_invalid_limits(learning) -> None:
 
 def test_outcome_can_occur_later_than_prediction(learning) -> None:
     service, _memory, _repository = learning
-    start = datetime(2026, 9, 7, 1, 0, tzinfo=UTC)
+    start = _recent_start()
     prediction = service.record_prediction(
         expected_outcome="The scheduled action will complete.",
         confidence=0.6,
@@ -643,3 +652,40 @@ def test_outcome_can_occur_later_than_prediction(learning) -> None:
     )
 
     assert outcome.event_time > prediction.event_time
+
+
+def test_prediction_rejects_future_event_time(learning) -> None:
+    service, _memory, _repository = learning
+
+    with pytest.raises(ValueError, match="must not be in the future"):
+        service.record_prediction(
+            expected_outcome="Future prediction.",
+            confidence=0.5,
+            session_id="session-1",
+            event_time=utc_now() + timedelta(minutes=30),
+        )
+
+
+def test_prediction_rejects_stale_event_time(learning) -> None:
+    service, _memory, _repository = learning
+
+    with pytest.raises(ValueError, match="too old"):
+        service.record_prediction(
+            expected_outcome="Stale prediction.",
+            confidence=0.5,
+            session_id="session-1",
+            event_time=utc_now() - timedelta(hours=2),
+        )
+
+
+def test_prediction_accepts_near_real_time_event_time(learning) -> None:
+    service, _memory, _repository = learning
+
+    record = service.record_prediction(
+        expected_outcome="Just-now prediction.",
+        confidence=0.5,
+        session_id="session-1",
+        event_time=utc_now() - timedelta(minutes=30),
+    )
+
+    assert record.source == "cognitive_prediction"

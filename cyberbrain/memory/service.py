@@ -74,6 +74,24 @@ class MemoryService:
             repr(context or {}),
             repr(extensions or {}),
         )
+        # Episode identity fields are scanned as their own values: a secret
+        # smuggled into topic/keywords/session_id/channel would otherwise
+        # slip past the gate (context/extensions reprs do not contain them).
+        self._secret_scanner.assert_safe_dict(
+            {
+                "topic": topic,
+                "keywords": keywords or [],
+                "session_id": session_id,
+                "channel": channel,
+            },
+            ("topic", "keywords", "session_id", "channel"),
+        )
+        extensions_value = dict(extensions or {})
+        # The embedding backend only vectors a prefix of long content; say
+        # so on the record instead of silently storing a mismatched vector.
+        max_text_chars = getattr(self._embedding, "max_text_chars", None)
+        if max_text_chars is not None and len(normalized) > max_text_chars:
+            extensions_value["embedding_truncated"] = True
         record = EpisodeRecord(
             id=point_id or EpisodeRecord.model_fields["id"].default_factory(),
             content=normalized,
@@ -93,7 +111,7 @@ class MemoryService:
             content_hash=content_hash(normalized),
             embedding_version=self._embedding.version,
             context=context or {},
-            extensions=extensions or {},
+            extensions=extensions_value,
         )
         vector = self._embedding.embed(record.content)
         self._repository.upsert(

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
+from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -39,15 +42,29 @@ from cyberbrain.tenancy.runtime import IDENTITY_FIELDS, scoped_values
 
 _EVOLUTION_STATE_KEY = "_evolution_state"
 _EVOLUTION_PREVIOUS_ID_KEY = "_evolution_previous_id"
+_DEFAULT_LOCK_FILENAME = "knowledge_evolution.lock"
+_MAX_IDENTITY_LOCKS = 1024
 _PENDING = "pending_activation"
 _COMMITTED = "committed"
 _ABORTED = "aborted"
 
 
 class EvolutionOutcome(StrEnum):
+    """Outcomes of a knowledge store request (see specs/EVOLUTION_SPEC.md).
+
+    ``CONTEXT_SPLIT`` labels the insert path taken when the same canonical
+    entity already exists under a *different* context scope: both versions
+    stay valid, each under its own context. ``REJECT`` labels a store that
+    performs no write because the input failed validation, evidence,
+    security, or consistency requirements; it is surfaced as a raised error
+    carrying the reason (never a silent no-op).
+    """
+
     INSERT_NEW = "insert_new"
     NO_CHANGE = "no_change"
     EVOLVE = "evolve"
+    CONTEXT_SPLIT = "context_split"
+    REJECT = "reject"
 
 
 @dataclass(frozen=True)
@@ -73,8 +90,17 @@ class KnowledgeEvolutionService:
         self._collection = collection
         self._episodic_collection = episodic_collection
         self._secret_scanner = secret_scanner or SecretScanner()
-        self._process_lock_file = process_lock_file
-        self._locks: dict[str, Lock] = {}
+        # A missing lock file used to mean "no cross-process lock at all",
+        # which silently disabled multi-process safety for every deployment
+        # that did not set CYBERBRAIN_KNOWLEDGE_EVOLUTION_LOCK_FILE.
+        # Default to a lock under the deployment data dir instead; an
+        # explicitly configured path still wins.
+        self._process_lock_file = (
+            process_lock_file
+            if process_lock_file is not None
+            else self._default_process_lock_file()
+        )
+        self._locks: OrderedDict[str, Lock] = OrderedDict()
         self._locks_guard = Lock()
 
     def _identity_key(
@@ -99,9 +125,46 @@ class KnowledgeEvolutionService:
             ]
         )
 
+    @staticmethod
+    def _default_process_lock_file() -> str | None:
+        """Default cross-process lock location for deployments without one.
+
+        Derived from the deployment data dir (the directory holding the
+        SQLite state, via ``CYBERBRAIN_QUOTA_DB``), falling back to the OS
+        temp dir when the data dir cannot be created (e.g. read-only test
+        hosts). Returns ``None`` only when neither location is usable.
+        """
+        quota_db = os.environ.get("CYBERBRAIN_QUOTA_DB") or "/data/quotas.sqlite"
+        candidates = [
+            Path(quota_db).expanduser().parent / _DEFAULT_LOCK_FILENAME,
+            Path(tempfile.gettempdir()) / f"cyberbrain_{_DEFAULT_LOCK_FILENAME}",
+        ]
+        for candidate in candidates:
+            try:
+                candidate.parent.mkdir(parents=True, exist_ok=True)
+                return str(candidate)
+            except OSError:
+                continue
+        return None
+
     def _lock_for(self, identity: str) -> Lock:
         with self._locks_guard:
-            return self._locks.setdefault(identity, Lock())
+            existing = self._locks.get(identity)
+            if existing is not None:
+                self._locks.move_to_end(identity)
+                return existing
+            if len(self._locks) >= _MAX_IDENTITY_LOCKS:
+                # Evict the oldest lock no other thread currently holds.
+                # A held lock is never evicted: dropping it would let a
+                # later caller mint a second lock for the same identity
+                # and defeat the per-identity exclusion.
+                for old_identity, old_lock in self._locks.items():
+                    if not old_lock.locked():
+                        del self._locks[old_identity]
+                        break
+            lock = Lock()
+            self._locks[identity] = lock
+            return lock
 
     @contextmanager
     def _process_guard(self):
@@ -297,7 +360,24 @@ class KnowledgeEvolutionService:
             repr(context or {}),
             repr(extensions or {}),
         )
+        # Identity fields are scanned as their own values: a secret
+        # smuggled into topic/entity_name/domain would otherwise slip past
+        # the gate (context/extensions reprs do not contain them).
+        self._secret_scanner.assert_safe_dict(
+            {
+                "domain": domain,
+                "topic": topic,
+                "entity_type": entity_type,
+                "entity_name": entity_name,
+            },
+            ("domain", "topic", "entity_type", "entity_name"),
+        )
         extensions_value = dict(extensions or {})
+        # The embedding backend only vectors a prefix of long content; say
+        # so on the record instead of silently storing a mismatched vector.
+        max_text_chars = getattr(self._embedding, "max_text_chars", None)
+        if max_text_chars is not None and len(normalized) > max_text_chars:
+            extensions_value["embedding_truncated"] = True
         if INDEX_KEY in extensions_value:
             raise ConfigurationError("relation index is server-owned")
         relation_bundle = None
@@ -340,7 +420,11 @@ class KnowledgeEvolutionService:
                     identity_values=identity_values,
                 )
 
-                lookup_vector = self._embedding.embed(f"{topic} {entity_name}")
+                # The lookup vector must be comparable with the stored vector,
+                # which embeds the full content. Include a content excerpt so
+                # the lookup is not just an identity label.
+                lookup_text = f"{topic} {entity_name} {normalized[:1000]}".strip()
+                lookup_vector = self._embedding.embed(lookup_text)
                 active = self._repository.search(
                     self._collection,
                     vector=lookup_vector,
@@ -472,7 +556,15 @@ class KnowledgeEvolutionService:
                 )
 
                 if previous_id is None:
-                    return EvolutionResult(outcome=EvolutionOutcome.INSERT_NEW, record=record)
+                    # Same canonical entity exists under a different context
+                    # scope: both versions stay valid (context_split), it is
+                    # not a plain first insert.
+                    outcome = (
+                        EvolutionOutcome.CONTEXT_SPLIT
+                        if active
+                        else EvolutionOutcome.INSERT_NEW
+                    )
+                    return EvolutionResult(outcome=outcome, record=record)
 
                 self._commit_staged_evolution(
                     staged=record,

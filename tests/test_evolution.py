@@ -9,7 +9,7 @@ from uuid import UUID
 
 import pytest
 
-from cyberbrain.core.errors import ConflictError
+from cyberbrain.core.errors import ConflictError, SensitiveDataError
 from cyberbrain.knowledge.evolution import EvolutionOutcome, KnowledgeEvolutionService
 
 
@@ -388,3 +388,173 @@ def test_force_evolution_revises_metadata_even_when_content_is_unchanged() -> No
     ]
     assert len(active) == 1
     assert active[0]["payload"]["extensions"]["self_model"]["sample_count"] == 21
+
+class RecordingEmbedding(FakeEmbedding):
+    max_text_chars = 8192
+
+    def __init__(self) -> None:
+        self.embedded: list[str] = []
+
+    def embed(self, text: str) -> list[float]:
+        self.embedded.append(text)
+        return super().embed(text)
+
+
+def test_default_process_lock_file_uses_deployment_data_dir(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("CYBERBRAIN_QUOTA_DB", str(tmp_path / "quotas.sqlite"))
+    service = make_service(FakeRepository())
+
+    assert service._process_lock_file == str(tmp_path / "knowledge_evolution.lock")
+    result = store(service, "Use bearer auth.")
+    assert result.outcome == EvolutionOutcome.INSERT_NEW
+
+
+def test_default_process_lock_file_falls_back_to_temp_dir(monkeypatch) -> None:
+    monkeypatch.setenv("CYBERBRAIN_QUOTA_DB", "/proc/definitely-not-a-dir/quotas.sqlite")
+    service = make_service(FakeRepository())
+
+    assert service._process_lock_file is not None
+    assert service._process_lock_file.endswith("cyberbrain_knowledge_evolution.lock")
+    result = store(service, "Use bearer auth.")
+    assert result.outcome == EvolutionOutcome.INSERT_NEW
+
+
+def test_explicit_process_lock_file_still_wins(tmp_path) -> None:
+    lock_file = str(tmp_path / "custom.lock")
+    service = KnowledgeEvolutionService(
+        repository=FakeRepository(),
+        embedding=FakeEmbedding(),
+        collection="cyberbrain_knowledge",
+        process_lock_file=lock_file,
+    )
+
+    assert service._process_lock_file == lock_file
+
+
+def test_identity_lock_cache_is_bounded_and_evicts_oldest() -> None:
+    service = make_service(FakeRepository())
+    first = service._lock_for("identity-0")
+    assert service._lock_for("identity-0") is first
+
+    for index in range(1, 1030):
+        service._lock_for(f"identity-{index}")
+
+    assert len(service._locks) <= 1024
+    assert "identity-0" not in service._locks
+    assert service._lock_for("identity-0") is not first
+
+
+def test_identity_lock_cache_never_evicts_a_held_lock() -> None:
+    service = make_service(FakeRepository())
+    held = service._lock_for("identity-held")
+    held.acquire()
+    try:
+        for index in range(1030):
+            service._lock_for(f"identity-{index}")
+        assert "identity-held" in service._locks
+        assert service._locks["identity-held"] is held
+    finally:
+        held.release()
+
+
+def test_context_split_labels_different_context_insert() -> None:
+    repo = FakeRepository()
+    service = make_service(repo)
+    first = service.store(
+        content="Linux guidance.",
+        domain="ops",
+        topic="mcp",
+        entity_type="decision",
+        entity_name="provider_auth",
+        context={"os": "linux"},
+    )
+    second = service.store(
+        content="Windows guidance.",
+        domain="ops",
+        topic="mcp",
+        entity_type="decision",
+        entity_name="provider_auth",
+        context={"os": "windows"},
+    )
+
+    assert first.outcome == EvolutionOutcome.INSERT_NEW
+    assert second.outcome == EvolutionOutcome.CONTEXT_SPLIT
+    assert second.record.version == 1
+    active = [
+        point for point in repo.points.values() if point["payload"].get("status") == "active"
+    ]
+    assert len(active) == 2
+
+
+def test_rejected_store_writes_nothing() -> None:
+    repo = FakeRepository()
+    service = make_service(repo)
+
+    with pytest.raises(SensitiveDataError):
+        service.store(
+            content="Use bearer auth.",
+            domain="ops",
+            topic="sk-AAAAAAAAAAAAAAAAAAAA",
+            entity_type="decision",
+            entity_name="provider_auth",
+        )
+
+    assert repo.points == {}
+
+
+def test_lookup_embedding_includes_content_excerpt() -> None:
+    repo = FakeRepository()
+    embedding = RecordingEmbedding()
+    service = KnowledgeEvolutionService(
+        repository=repo,
+        embedding=embedding,
+        collection="cyberbrain_knowledge",
+    )
+    content = "Use bearer auth. " + "detail " * 400
+
+    service.store(
+        content=content,
+        domain="ops",
+        topic="mcp",
+        entity_type="decision",
+        entity_name="provider_auth",
+    )
+
+    assert len(embedding.embedded) == 2
+    lookup_text, stored_text = embedding.embedded
+    assert lookup_text.startswith("mcp provider_auth")
+    assert lookup_text != "mcp provider_auth"
+    assert len(lookup_text) >= 1000
+    assert "detail" in lookup_text
+    # The stored vector embeds the full normalized content (truncation only
+    # happens inside the provider); normalization strips trailing space.
+    assert stored_text == content.strip()
+
+
+def test_embedding_truncated_flag_set_for_long_content() -> None:
+    repo = FakeRepository()
+    embedding = RecordingEmbedding()
+    service = KnowledgeEvolutionService(
+        repository=repo,
+        embedding=embedding,
+        collection="cyberbrain_knowledge",
+    )
+
+    long_result = service.store(
+        content="x" * 9000,
+        domain="ops",
+        topic="mcp",
+        entity_type="decision",
+        entity_name="provider_auth",
+    )
+    assert long_result.record.extensions.get("embedding_truncated") is True
+
+    short_result = service.store(
+        content="short",
+        domain="ops",
+        topic="mcp",
+        entity_type="decision",
+        entity_name="other",
+    )
+    assert "embedding_truncated" not in short_result.record.extensions
+

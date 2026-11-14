@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
@@ -14,11 +14,18 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from cyberbrain.cognition.coordination import prediction_write_guard
 from cyberbrain.memory.service import MemoryService
-from cyberbrain.schemas.models import EpisodeRecord, IdentityTrust
+from cyberbrain.schemas.models import EpisodeRecord, IdentityTrust, utc_now
 from cyberbrain.storage.base import PointRepository
 from cyberbrain.tenancy import current_authority, normalize_identifier
 from cyberbrain.tenancy.enforcement import TenancyOperation
 from cyberbrain.tenancy.runtime import enforce_operation, scope_conditions, scoped_values
+
+# A prediction must be recorded near real-time: its event_time is evidence
+# that the prediction preceded the outcome. A future timestamp (beyond a
+# small clock-skew allowance) or a stale one is a retrospective
+# reconstruction, not a prediction, and must be rejected.
+_PREDICTION_FUTURE_SKEW = timedelta(minutes=5)
+_PREDICTION_MAX_AGE = timedelta(hours=1)
 
 
 class PredictionAssessment(StrEnum):
@@ -170,6 +177,15 @@ class PredictionLearningService:
         )
         attribution["session_id"] = EpisodeRecord.validate_session_id(attribution["session_id"])
         EpisodeRecord.normalize_episode_time(event_time)
+        now = utc_now()
+        event_time_utc = event_time.astimezone(UTC)
+        if event_time_utc > now + _PREDICTION_FUTURE_SKEW:
+            raise ValueError("prediction event_time must not be in the future")
+        if event_time_utc < now - _PREDICTION_MAX_AGE:
+            raise ValueError(
+                "prediction event_time is too old; "
+                "predictions must be recorded near real-time"
+            )
         if data.correlation_id:
             scope_key = json.dumps(
                 [

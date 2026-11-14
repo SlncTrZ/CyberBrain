@@ -11,6 +11,11 @@ from cyberbrain.core.metrics import MetricsRegistry
 
 
 class OllamaEmbeddingProvider:
+    # The embedding backend only sees the first ``max_text_chars`` characters
+    # of the input. Callers that store full content must record that the
+    # stored vector covers a truncated prefix (see ``embedding_truncated``).
+    max_text_chars = 8192
+
     def __init__(
         self,
         *,
@@ -44,7 +49,7 @@ class OllamaEmbeddingProvider:
         try:
             response = httpx.post(
                 f"{self._base_url}/api/embeddings",
-                json={"model": self._model, "prompt": text[:8192]},
+                json={"model": self._model, "prompt": text[: self.max_text_chars]},
                 timeout=self._timeout_seconds,
             )
             response.raise_for_status()

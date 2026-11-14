@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -31,9 +31,13 @@ from cyberbrain.relations.models import (
     RelationScope,
     RelationStatus,
 )
+from cyberbrain.schemas.models import utc_now
 from tests.test_dream_writeback import FakeEmbedding, FakeRepository
 
-NOW = datetime(2026, 9, 9, 4, 0, tzinfo=UTC)
+# Near-real-time base: predictions must be recorded within an hour of their
+# event_time (see PredictionLearningService.record_prediction), so the shared
+# base time for these tests is ten minutes ago instead of a fixed 2026 date.
+NOW = utc_now() - timedelta(minutes=10)
 
 
 def _entity(name: str, project: str | None = None) -> EntityRef:
@@ -270,10 +274,13 @@ def test_f02_duplicate_fingerprint_does_not_reject_distinct_content() -> None:
         "11111111-1111-4111-8111-111111111111",
         "22222222-2222-4222-8222-222222222222",
     }
+    # The gate must not mutate its input (P3#21): the merged union lives
+    # only in the returned gate result above; the caller's result keeps its
+    # original evidence ids.
     assert set(result_true_dup.candidates[0].evidence_ids) == {
         "11111111-1111-4111-8111-111111111111",
-        "22222222-2222-4222-8222-222222222222",
     }
+    assert len(result_true_dup.candidates) == 2
 
     # Verify evidence union transfers through to writeback
     from cyberbrain.dreaming.writeback import DreamKnowledgeWriter

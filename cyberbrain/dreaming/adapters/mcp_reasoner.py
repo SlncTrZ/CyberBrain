@@ -27,7 +27,10 @@ class MCPReasoner(DreamReasoner):
             tool=self._tool,
             arguments=self._serialize_request(request),
         )
-        return self._parse_result(raw)
+        result = self._parse_result(raw)
+        if result.request_id != request.request_id:
+            raise ValueError("reasoner result request_id does not match the request")
+        return result
 
     @staticmethod
     def _serialize_request(request: DreamReasoningRequest) -> dict[str, Any]:
@@ -69,17 +72,42 @@ class MCPReasoner(DreamReasoner):
         for item in candidates_raw:
             if not isinstance(item, dict):
                 raise ValueError("reasoner candidate must be an object")
+            # Validate the same way the in-process reasoner validates claims:
+            # no silent str()/float() coercion of missing or mistyped fields,
+            # confidence bounded to [0, 1], and every candidate must cite
+            # evidence. A remote reasoner is untrusted input until checked.
+            entity_name = MCPReasoner._require_text(item, "entity_name")
+            entity_type = MCPReasoner._require_text(item, "entity_type")
+            summary = MCPReasoner._require_text(item, "summary")
+            content = MCPReasoner._require_text(item, "content")
+            classification = MCPReasoner._require_text(item, "classification")
+            evidence_ids = item.get("evidence_ids")
+            if not isinstance(evidence_ids, list) or not evidence_ids:
+                raise ValueError("reasoner candidate must cite evidence")
+            if any(
+                not isinstance(value, str) or not value.strip()
+                for value in evidence_ids
+            ):
+                raise ValueError("reasoner candidate evidence_ids must be non-empty strings")
+            confidence = item.get("confidence")
+            if isinstance(confidence, bool) or not isinstance(confidence, int | float):
+                raise ValueError("reasoner candidate confidence must be a number")
+            if not 0.0 <= float(confidence) <= 1.0:
+                raise ValueError("reasoner candidate confidence must be within [0, 1]")
+            context = item.get("context")
+            if context is not None and not isinstance(context, dict):
+                raise ValueError("reasoner candidate context must be an object")
             candidates.append(
                 DreamCandidate(
-                    entity_name=str(item["entity_name"]),
-                    entity_type=str(item["entity_type"]),
-                    summary=str(item["summary"]),
-                    content=str(item["content"]),
-                    evidence_ids=[str(value) for value in item.get("evidence_ids", [])],
-                    confidence=float(item["confidence"]),
-                    classification=str(item["classification"]),
+                    entity_name=entity_name,
+                    entity_type=entity_type,
+                    summary=summary,
+                    content=content,
+                    evidence_ids=[value.strip() for value in evidence_ids],
+                    confidence=float(confidence),
+                    classification=classification,
                     negative_knowledge=bool(item.get("negative_knowledge", False)),
-                    context=dict(item.get("context") or {}),
+                    context=dict(context or {}),
                 )
             )
 
@@ -92,3 +120,10 @@ class MCPReasoner(DreamReasoner):
             candidates=candidates,
             notes=[str(note) for note in notes_raw],
         )
+
+    @staticmethod
+    def _require_text(item: dict[str, Any], field: str) -> str:
+        value = item.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"reasoner candidate {field} must be a non-empty string")
+        return value.strip()

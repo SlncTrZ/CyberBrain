@@ -15,6 +15,7 @@ from cyberbrain.salience import (
     SalienceScorer,
     SalienceShadowObserver,
 )
+from cyberbrain.salience.advisor import build_scope_marker
 
 
 def _candidate(
@@ -121,3 +122,71 @@ def test_generic_equal_weight_scorer_remains_available_separately_from_policy() 
 
     assert generic.score == 0.5
     assert reviewed.score > generic.score
+
+def test_build_scope_marker_renders_dimensions_canonically() -> None:
+    assert build_scope_marker(project="alpha", agent="agent-a") == "agent=agent-a|project=alpha"
+    assert build_scope_marker() == "single_owner"
+    assert build_scope_marker(project=["beta", "alpha", "alpha", " "]) == "project=alpha,beta"
+    assert build_scope_marker(
+        tenant="t1", user="u1", agent="a1", project="p1", session="s1"
+    ) == "tenant=t1|user=u1|agent=a1|project=p1|session=s1"
+
+
+def test_advisor_detects_cross_scope_dimensions_despite_shared_marker() -> None:
+    # The regression: a caller stamping one constant marker on a whole call
+    # used to make this check vacuous. Per-candidate dimensions must win.
+    candidates = [
+        SalienceCandidate(
+            "alpha",
+            "single_owner|project=alpha",
+            SalienceInput(consequence=1.0),
+            scope_dimensions=(("project", ("alpha",)),),
+        ),
+        SalienceCandidate(
+            "beta",
+            "single_owner|project=alpha",
+            SalienceInput(consequence=0.1),
+            scope_dimensions=(("project", ("beta",)),),
+        ),
+    ]
+
+    with pytest.raises(SalienceScopeError, match="share one authorized scope"):
+        SalienceAdvisor().assess(candidates)
+
+
+def test_advisor_accepts_same_dimensions_in_any_order() -> None:
+    candidates = [
+        SalienceCandidate(
+            "one",
+            "marker",
+            SalienceInput(consequence=1.0),
+            scope_dimensions=(("project", ("alpha",)), ("agent", ("a1", "a2"))),
+        ),
+        SalienceCandidate(
+            "two",
+            "other-marker",
+            SalienceInput(consequence=0.5),
+            scope_dimensions=(("agent", ("a2", "a1")), ("project", ("alpha",))),
+        ),
+    ]
+
+    advisory = SalienceAdvisor().assess(candidates)
+    assert advisory.priority_order == ("one", "two")
+
+
+def test_candidate_rejects_empty_scope_dimension_values() -> None:
+    with pytest.raises(ValueError, match="scope dimension"):
+        SalienceCandidate(
+            "item",
+            "marker",
+            SalienceInput(),
+            scope_dimensions=(("project", ()),),
+        )
+    with pytest.raises(ValueError, match="scope dimension"):
+        SalienceCandidate(
+            "item",
+            "marker",
+            SalienceInput(),
+            scope_dimensions=((" ", ("alpha",)),),
+        )
+
