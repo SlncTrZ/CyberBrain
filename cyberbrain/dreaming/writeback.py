@@ -9,7 +9,13 @@ from uuid import UUID
 
 from cyberbrain.core.errors import ConfigurationError
 from cyberbrain.dreaming.audit import DreamRunAuditStore
-from cyberbrain.dreaming.gate import CandidateGateResult, DreamGateResult, PromotionDecision
+from cyberbrain.dreaming.gate import (
+    STRONG_VERIFICATIONS,
+    CandidateGateResult,
+    DreamGateResult,
+    PromotionDecision,
+    majority_verification,
+)
 from cyberbrain.dreaming.reasoner import (
     DreamCandidate,
     DreamReasoningRequest,
@@ -204,6 +210,12 @@ class DreamKnowledgeWriter:
             attribution[key] = next(iter(concrete_values), None)
         verification = self._verification_for(selected)
         topic = self._topic_for(candidate, request, selected)
+        if topic is None:
+            return DreamWriteResult(
+                candidate_index=candidate_index,
+                status=DreamWriteStatus.BLOCKED_METADATA,
+                reason="missing_or_ambiguous_topic",
+            )
         context = dict(candidate.context)
         context.pop("reasoning_section", None)
         context.pop("task_id", None)
@@ -424,23 +436,24 @@ class DreamKnowledgeWriter:
 
     @staticmethod
     def _verification_for(evidence: list[EvidenceItem]) -> Verification:
-        values = {
-            str(item.metadata.get("verification") or "").strip().casefold() for item in evidence
-        }
-        if Verification.USER_CONFIRMED.value in values:
-            return Verification.USER_CONFIRMED
-        if Verification.TESTED.value in values:
-            return Verification.TESTED
-        if Verification.OBSERVED.value in values:
-            return Verification.OBSERVED
-        return Verification.DERIVED
+        # Proportional, like the gate: the record takes the highest level a
+        # strict majority of the evidence attains. One strong item among many
+        # no longer upgrades the whole record to that level.
+        level = majority_verification(
+            evidence, strong_verifications=STRONG_VERIFICATIONS
+        )
+        return {
+            "user_confirmed": Verification.USER_CONFIRMED,
+            "tested": Verification.TESTED,
+            "observed": Verification.OBSERVED,
+        }.get(level or "", Verification.DERIVED)
 
     @staticmethod
     def _topic_for(
         candidate: DreamCandidate,
         request: DreamReasoningRequest,
         evidence: list[EvidenceItem],
-    ) -> str:
+    ) -> str | None:
         topics = {
             str(item.metadata.get("topic") or "").strip()
             for item in evidence
@@ -459,4 +472,6 @@ class DreamKnowledgeWriter:
         if topics:
             return sorted(topics)[0]
 
-        raise ValueError("unable to resolve canonical topic for Dream candidate")
+        # No topic anywhere: report it as blocked metadata instead of raising,
+        # so write_promoted() still completes and write_and_audit() records it.
+        return None

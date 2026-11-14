@@ -108,13 +108,18 @@ class DreamingEngine:
                         )
                     )
                 if self._relation_expander is not None:
-                    # Direct seeds already passed focal-topic relevance. Related evidence
-                    # stays anchored by reviewed, authorized temporal paths; it is not
-                    # forced to repeat the focal query's lexical terms.
-                    topic_evidence.extend(self._filter_project_scope(
-                        self._relation_expander.expand(seed=direct, bucket=bucket),
-                        session_project=session_project,
-                    ))
+                    # Related evidence goes through the same relevance guard as
+                    # direct and associative evidence: a relation hop alone is
+                    # not a lexical anchor for the focal topic.
+                    topic_evidence.extend(
+                        self._relevance_guard.filter_evidence(
+                            topic=topic,
+                            items=self._filter_project_scope(
+                                self._relation_expander.expand(seed=direct, bucket=bucket),
+                                session_project=session_project,
+                            ),
+                        )
+                    )
             evidence[topic] = self._deduplicate(topic_evidence)
 
         return DreamReasoningRequest(

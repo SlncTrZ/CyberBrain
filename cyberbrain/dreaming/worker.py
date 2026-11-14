@@ -21,6 +21,11 @@ from cyberbrain.tenancy.quota import QuotaResource
 
 
 class SessionEpisodeLoader(Protocol):
+    # Episode ids that were still pending when load() last ran. The worker's
+    # failure path may only fail these: episodes an earlier run already
+    # processed must keep their status.
+    last_pending_ids: set[str]
+
     def load(self, session_id: str) -> list[EpisodeSnippet]: ...
 
     def update_status(
@@ -141,11 +146,20 @@ class DreamWorker:
             )
         except Exception as exc:
             try:
+                # Only evidence that was still pending when this run loaded
+                # the session may become failed. Episodes an earlier run
+                # already processed keep their status; update_status enforces
+                # the same rule at the storage boundary. Loaders without
+                # last_pending_ids fall back to this run's loaded evidence.
+                pending_ids = getattr(self._session_loader, "last_pending_ids", None)
+                failed_ids = (
+                    set(pending_ids) if pending_ids is not None else set(evidence_ids)
+                )
                 self._session_loader.update_status(
                     job.session_id,
                     status=DreamStatus.FAILED,
                     dream_run_id=dream_run_id,
-                    evidence_ids=evidence_ids,
+                    evidence_ids=failed_ids,
                 )
             except Exception:
                 pass

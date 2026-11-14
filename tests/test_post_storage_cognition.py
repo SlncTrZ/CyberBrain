@@ -279,7 +279,10 @@ def test_memory_store_enters_server_owned_dream_and_evolution_pipeline(
     assert promoted.record.entity_name == "server_owned_post_storage_cognition"
     assert promoted.record.origin.value == "dream"
     assert promoted.record.dream_run_id == result.dream_run_id
-    assert promoted.record.verification.value == "tested"
+    # One tested anchor among four evidence items is not a strict majority,
+    # so the record takes DERIVED under the proportional verification rule
+    # (the old MAX rule returned TESTED here).
+    assert promoted.record.verification.value == "derived"
 
     stored_episodes = repository.scroll(
         episodic_collection,

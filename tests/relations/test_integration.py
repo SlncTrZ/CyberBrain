@@ -300,6 +300,13 @@ def test_dream_engine_wires_relation_expansion_after_direct_topic_eligibility():
     from cyberbrain.dreaming.planner import DreamPlan, EpisodeSnippet
 
     repo, records, _, _ = ready()
+    # The shared graph fixture's records are single letters about the topic
+    # "graph". Relation expansion now passes the same relevance guard as
+    # direct evidence, so give the related records genuinely on-topic
+    # content for the focal topic instead of asserting the old bypass.
+    for name in ("b", "c", "d"):
+        payload = repo.points[records[name].id]["payload"]
+        payload["content"] = f"API dependencies note {name}"
     index = RelationIndex(repo, "knowledge", "episode", background=True)
     index.verify_indexes()
     seed = EvidenceItem(

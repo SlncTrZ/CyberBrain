@@ -22,6 +22,7 @@ from cyberbrain.dreaming.writeback import (
     DreamWriteStatus,
 )
 from cyberbrain.knowledge.evolution import KnowledgeEvolutionService
+from cyberbrain.schemas.models import Verification
 
 
 class FakeEmbedding:
@@ -490,3 +491,123 @@ def test_in_flight_relations_enforces_partition() -> None:
             assert edge["target_record_id"] != str(other_id)
 
 
+
+
+def _evidence_item(*, evidence_id: str, verification: str | None = None) -> EvidenceItem:
+    now = datetime(2026, 9, 4, 2, 0, tzinfo=UTC)
+    metadata: dict[str, str] = {}
+    if verification is not None:
+        metadata["verification"] = verification
+    return EvidenceItem(
+        id=evidence_id,
+        record_type="knowledge",
+        content="evidence",
+        score=0.9,
+        event_time=now,
+        metadata=metadata,
+    )
+
+
+def test_verification_for_uses_majority_not_max() -> None:
+    # One user_confirmed item among five must not upgrade the whole record:
+    # the old MAX rule returned USER_CONFIRMED here.
+    evidence = [_evidence_item(evidence_id="a", verification="user_confirmed")] + [
+        _evidence_item(evidence_id=f"u{index}") for index in range(4)
+    ]
+    assert DreamKnowledgeWriter._verification_for(evidence) == Verification.DERIVED
+
+
+def test_verification_for_unanimous_strong_keeps_level() -> None:
+    assert DreamKnowledgeWriter._verification_for(
+        [
+            _evidence_item(evidence_id="a", verification="user_confirmed"),
+            _evidence_item(evidence_id="b", verification="user_confirmed"),
+            _evidence_item(evidence_id="c", verification="tested"),
+        ]
+    ) == Verification.USER_CONFIRMED
+    assert DreamKnowledgeWriter._verification_for(
+        [
+            _evidence_item(evidence_id="a", verification="tested"),
+            _evidence_item(evidence_id="b", verification="tested"),
+            _evidence_item(evidence_id="c", verification="observed"),
+        ]
+    ) == Verification.TESTED
+    assert DreamKnowledgeWriter._verification_for(
+        [
+            _evidence_item(evidence_id="a", verification="observed"),
+            _evidence_item(evidence_id="b", verification="observed"),
+        ]
+    ) == Verification.OBSERVED
+
+
+def _topicless_request() -> DreamReasoningRequest:
+    now = datetime(2026, 9, 4, 2, 0, tzinfo=UTC)
+    evidence = [
+        EvidenceItem(
+            id=f"11111111-1111-4111-8111-11111111111{index}",
+            record_type="knowledge",
+            content=f"evidence {index}",
+            score=0.9,
+            event_time=now,
+            metadata={"domain": "architecture", "verification": "tested"},
+        )
+        for index in range(3)
+    ]
+    return DreamReasoningRequest(
+        request_id="req-write",
+        session_id="session-write",
+        focal_topics=[],
+        session_start=now,
+        session_end=now,
+        evidence_by_topic={"cyberbrain": evidence},
+    )
+
+
+def _topicless_result(request: DreamReasoningRequest) -> DreamReasoningResult:
+    ids = [item.id for item in request.evidence_by_topic["cyberbrain"]]
+    return DreamReasoningResult(
+        request_id=request.request_id,
+        candidates=[
+            DreamCandidate(
+                entity_name="open_reasoner_boundary",
+                entity_type="lesson",
+                summary="Reasoner is implementation agnostic.",
+                content="CyberBrain keeps the Reasoner implementation agnostic.",
+                evidence_ids=ids,
+                confidence=0.91,
+                classification="new_knowledge",
+                context={"reasoning_section": "durable_lesson"},
+            )
+        ],
+    )
+
+
+def test_promoted_dream_blocks_missing_topic_instead_of_raising(tmp_path) -> None:
+    repo = FakeRepository()
+    request = _topicless_request()
+    writer = DreamKnowledgeWriter(_service(repo))
+
+    writes = writer.write_promoted(
+        request=request,
+        result=_topicless_result(request),
+        gate=_gate(request),
+        dream_run_id="dream-run-write",
+    )
+
+    assert writes[0].status == DreamWriteStatus.BLOCKED_METADATA
+    assert writes[0].reason == "missing_or_ambiguous_topic"
+    assert not repo.points
+
+    # write_and_audit still records the blocked write.
+    audit = DreamRunAuditStore(tmp_path / "dreaming.sqlite")
+    audit.start(dream_run_id="dream-run-write", request=request)
+    coordinator = DreamWritebackCoordinator(writer=writer, audit_store=audit)
+    writes = coordinator.write_and_audit(
+        request=request,
+        result=_topicless_result(request),
+        gate=_gate(request),
+        dream_run_id="dream-run-write",
+    )
+    assert writes[0].status == DreamWriteStatus.BLOCKED_METADATA
+    rows = audit.writes("dream-run-write")
+    assert rows[0]["write_status"] == "blocked_metadata"

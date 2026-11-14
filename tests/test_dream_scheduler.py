@@ -193,3 +193,126 @@ def test_scheduler_bounds_backlog_enqueue_and_continues_next_run(tmp_path, monke
     second = scheduler.run_once()
     assert second["enqueued_sessions"] == 1
     assert second["skipped_existing_jobs"] == 1
+
+
+def _session_points(session_id, *, hours_ago=2, topic="routing"):
+    return [
+        {
+            "payload": {
+                "session_id": session_id,
+                "event_time": (datetime.now(UTC) - timedelta(hours=hours_ago)).isoformat(),
+                "topic": topic,
+                "project": "CyberBrain",
+                "dream_status": "pending",
+            }
+        }
+    ]
+
+
+def _mark_processed(queue, session_id):
+    job = queue.get_by_session(session_id)
+    assert queue.mark_processing(job.id)
+    queue.mark_processed(job.id)
+
+
+def test_scheduler_refuses_requeue_after_three_requeues(tmp_path, monkeypatch):
+    points = _session_points("resumed")
+    monkeypatch.setattr(scheduler, "qdrant_scroll_pending", lambda: points)
+    queue_path = tmp_path / "queue.sqlite"
+    monkeypatch.setenv("CYBERBRAIN_DREAM_QUEUE_DB", str(queue_path))
+    scheduler.run_once()
+    queue = scheduler.DreamQueue(queue_path)
+    _mark_processed(queue, "resumed")
+    # Requeue 1 stores the new topics from this night's scan.
+    points[0]["payload"]["topic"] = "new-topic"
+    assert scheduler.run_once()["enqueued_sessions"] == 1
+    requeued = queue.get_by_session("resumed")
+    assert requeued.status == "pending"
+    assert requeued.topics == ["new-topic"]
+    assert requeued.requeue_count == 1
+    _mark_processed(queue, "resumed")
+    assert scheduler.run_once()["enqueued_sessions"] == 1
+    assert queue.get_by_session("resumed").requeue_count == 2
+    _mark_processed(queue, "resumed")
+    assert scheduler.run_once()["enqueued_sessions"] == 1
+    assert queue.get_by_session("resumed").requeue_count == 3
+    _mark_processed(queue, "resumed")
+    assert scheduler.run_once()["enqueued_sessions"] == 0
+    job = queue.get_by_session("resumed")
+    assert job.status == "processed"
+    assert job.requeue_count == 3
+
+
+def test_scheduler_requeue_scope_mismatch_returns_false(tmp_path):
+    from cyberbrain.tenancy import (
+        DeploymentMode,
+        IdentityScope,
+        OperationClass,
+        authority_for_authenticated_scope,
+    )
+    from cyberbrain.tenancy.durable import authority_snapshot
+
+    queue = scheduler.DreamQueue(tmp_path / "queue.sqlite")
+    job = queue.enqueue("session-x", ["routing"])
+    queue.mark_processing(job.id)
+    queue.mark_processed(job.id)
+    other_scope = authority_snapshot(
+        authority_for_authenticated_scope(
+            DeploymentMode.SINGLE_OWNER,
+            scope=IdentityScope.from_values(project="other"),
+            operations=frozenset(OperationClass),
+        )
+    )
+    assert (
+        queue.requeue_processed("session-x", ["routing"], authority_json=other_scope)
+        is False
+    )
+    assert queue.get_by_session("session-x").status == "processed"
+
+
+def test_scheduler_rejects_invalid_max_jobs(tmp_path, monkeypatch):
+    monkeypatch.setattr(scheduler, "qdrant_scroll_pending", lambda: [])
+    monkeypatch.setenv("CYBERBRAIN_DREAM_QUEUE_DB", str(tmp_path / "queue.sqlite"))
+    monkeypatch.setenv("CYBERBRAIN_DREAM_SCHEDULER_MAX_JOBS", "0")
+    with pytest.raises(ValueError, match="MAX_JOBS"):
+        scheduler.run_once()
+
+
+def test_scheduler_orders_oldest_session_first(tmp_path, monkeypatch):
+    points = _session_points("session-z", hours_ago=5) + _session_points(
+        "session-a", hours_ago=2
+    )
+    monkeypatch.setattr(scheduler, "qdrant_scroll_pending", lambda: points)
+    queue_path = tmp_path / "queue.sqlite"
+    monkeypatch.setenv("CYBERBRAIN_DREAM_QUEUE_DB", str(queue_path))
+    monkeypatch.setenv("CYBERBRAIN_DREAM_SCHEDULER_MAX_JOBS", "1")
+    summary = scheduler.run_once()
+    assert summary["enqueued_sessions"] == 1
+    assert summary["deferred_capacity"] == 1
+    # Alphabetical order would pick session-a; age order picks the older session-z.
+    queue = scheduler.DreamQueue(queue_path)
+    assert queue.get_by_session("session-z").status == "pending"
+    with pytest.raises(KeyError):
+        queue.get_by_session("session-a")
+    second = scheduler.run_once()
+    assert second["enqueued_sessions"] == 1
+    assert queue.get_by_session("session-a").status == "pending"
+
+
+def test_scheduler_cap_mixes_processed_and_new_sessions(tmp_path, monkeypatch):
+    points = _session_points("old-processed", hours_ago=3)
+    monkeypatch.setattr(scheduler, "qdrant_scroll_pending", lambda: points)
+    queue_path = tmp_path / "queue.sqlite"
+    monkeypatch.setenv("CYBERBRAIN_DREAM_QUEUE_DB", str(queue_path))
+    monkeypatch.setenv("CYBERBRAIN_DREAM_SCHEDULER_MAX_JOBS", "1")
+    scheduler.run_once()
+    _mark_processed(scheduler.DreamQueue(queue_path), "old-processed")
+    points.extend(_session_points("new-session", hours_ago=2))
+    first = scheduler.run_once()
+    assert first["enqueued_sessions"] == 1
+    assert first["deferred_capacity"] == 1
+    queue = scheduler.DreamQueue(queue_path)
+    assert queue.get_by_session("old-processed").status == "pending"
+    second = scheduler.run_once()
+    assert second["enqueued_sessions"] == 1
+    assert queue.get_by_session("new-session").status == "pending"

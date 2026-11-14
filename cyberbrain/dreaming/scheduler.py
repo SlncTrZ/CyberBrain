@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from cyberbrain.core.settings import Settings
 from cyberbrain.dreaming.heartbeat import heartbeat_status, write_heartbeat
 from cyberbrain.dreaming.queue import DreamQueue
 from cyberbrain.tenancy import (
@@ -55,10 +56,10 @@ def parse_time(value: object) -> datetime | None:
 
 def qdrant_scroll_pending() -> list[dict[str, Any]]:
     base_url = os.environ.get("CYBERBRAIN_QDRANT_URL", "http://qdrant:6333").rstrip("/")
-    collection = os.environ.get(
-        "CYBERBRAIN_EPISODIC_COLLECTION",
-        "cyberbrain_episodic",
-    )
+    # The episodic collection is a deployment setting, not a scheduler
+    # private: read it through Settings so the scheduler and the server can
+    # never disagree about which collection holds pending episodes.
+    collection = Settings().episodic_collection
     api_key = (os.environ.get("CYBERBRAIN_QDRANT_API_KEY") or "").strip()
     page_size = int(os.environ.get("CYBERBRAIN_DREAM_SCHEDULER_PAGE_SIZE", "512"))
     max_points = int(os.environ.get("CYBERBRAIN_DREAM_SCHEDULER_MAX_POINTS", "20000"))
@@ -131,9 +132,13 @@ def collect_candidates(points: list[dict[str, Any]]) -> dict[str, SessionCandida
                 operations=frozenset(OperationClass),
             )
         except ValueError:
-            if mode is DeploymentMode.SINGLE_OWNER:
-                raise
-            # Unknown legacy ownership cannot become a broader-mode job.
+            # An unknown identity skips only this session's points; it must
+            # never abort the whole night's scheduling run.
+            print(json.dumps({
+                "event": "dream_scheduler_skipped_identity",
+                "session_id": session_id,
+                "mode": mode.value,
+            }, ensure_ascii=False), flush=True)
             continue
         snapshot = authority_snapshot(scoped_authority)
         partition = (session_id, identity_key(snapshot))
@@ -192,7 +197,31 @@ def run_once(*, dry_run: bool = False) -> dict[str, Any]:
         os.environ.get("CYBERBRAIN_DREAM_QUEUE_DB", "/data/dream_queue.sqlite")
     )
 
-    points = qdrant_scroll_pending()
+    try:
+        points = qdrant_scroll_pending()
+    except RuntimeError as exc:
+        # The pending scan hit its safety cap: refuse a partial enqueue, but
+        # do not go silent -- emit the summary so the night is observable,
+        # then let the error propagate so run_scheduler records the failure
+        # in the heartbeat.
+        cap = int(os.environ.get("CYBERBRAIN_DREAM_SCHEDULER_MAX_POINTS", "20000"))
+        print(json.dumps({
+            "event": "dream_scheduler_summary",
+            "run_at": now.isoformat(),
+            "pending_points": cap,
+            "pending_sessions": 0,
+            "eligible_sessions": 0,
+            "enqueued_sessions": 0,
+            "deferred_active_sessions": 0,
+            "skipped_existing_jobs": 0,
+            "selected_sessions": 0,
+            "deferred_capacity": 0,
+            "quiet_minutes": quiet_minutes,
+            "dry_run": dry_run,
+            "error": "pending_scan_cap_reached",
+            "error_detail": str(exc),
+        }, ensure_ascii=False), flush=True)
+        raise
     sessions = collect_candidates(points)
     eligible = 0
     enqueued = 0
@@ -201,7 +230,11 @@ def run_once(*, dry_run: bool = False) -> dict[str, Any]:
     selected = 0
     deferred_capacity = 0
 
-    for group_key in sorted(sessions):
+    # Oldest first: a session that has waited longest gets the scarce slots.
+    # Tie-break on the group key so the order stays deterministic.
+    for group_key in sorted(
+        sessions, key=lambda key: (sessions[key].latest_event, key)
+    ):
         candidate = sessions[group_key]
         session_id = candidate.session_id
         if candidate.latest_event > cutoff:
@@ -212,6 +245,13 @@ def run_once(*, dry_run: bool = False) -> dict[str, Any]:
             existing = queue.get_by_session(session_id, authority_json=candidate.authority_json)
         except KeyError:
             existing = None
+        except Exception as exc:
+            print(json.dumps({
+                "event": "dream_scheduler_lookup_failed",
+                "session_id": session_id,
+                "error": type(exc).__name__,
+            }, ensure_ascii=False), flush=True)
+            continue
         if existing is not None and existing.status != "processed":
             skipped_existing += 1
             continue
@@ -234,14 +274,23 @@ def run_once(*, dry_run: bool = False) -> dict[str, Any]:
         }
         print(json.dumps(event, ensure_ascii=False), flush=True)
         if not dry_run:
-            if existing is None:
-                queue.enqueue(session_id, topics, authority_json=candidate.authority_json)
-                enqueued += 1
-            elif candidate.authority_json is not None:
-                if queue.requeue_processed(
-                    session_id, topics, authority_json=candidate.authority_json,
-                ):
+            try:
+                if existing is None:
+                    queue.enqueue(session_id, topics, authority_json=candidate.authority_json)
                     enqueued += 1
+                elif candidate.authority_json is not None:
+                    if queue.requeue_processed(
+                        session_id, topics, authority_json=candidate.authority_json,
+                    ):
+                        enqueued += 1
+            except Exception as exc:
+                # One bad session must not abort the night: log and move on.
+                print(json.dumps({
+                    "event": "dream_scheduler_enqueue_failed",
+                    "session_id": session_id,
+                    "error": type(exc).__name__,
+                }, ensure_ascii=False), flush=True)
+                continue
 
     summary = {
         "event": "dream_scheduler_summary",

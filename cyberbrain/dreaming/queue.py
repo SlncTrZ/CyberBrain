@@ -37,6 +37,7 @@ class DreamJob:
     updated_at: str
     last_error: str | None
     authority_json: str | None = None
+    requeue_count: int = 0
 
 
 class DreamQueue:
@@ -93,6 +94,11 @@ class DreamQueue:
                 connection.execute(
                     "ALTER TABLE dream_jobs ADD COLUMN available_at REAL NOT NULL DEFAULT 0"
                 )
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(dream_jobs)")}
+            if "requeue_count" not in columns:
+                connection.execute(
+                    "ALTER TABLE dream_jobs ADD COLUMN requeue_count INTEGER NOT NULL DEFAULT 0"
+                )
 
     def enqueue(
         self, session_id: str, topics: list[str], *, authority_json: str | None = None,
@@ -127,24 +133,67 @@ class DreamQueue:
             )
         return self.get_by_session(session_id, authority_json=snapshot)
 
+    # A processed job may be dreamed again at most three times. Every requeue
+    # re-dreams the whole session, so an unbounded cycle would burn reasoner
+    # budget on a session whose pending points can never be marked processed.
+    MAX_REQUEUE_COUNT = 3
+
     def requeue_processed(
         self, session_id: str, topics: list[str], *, authority_json: str,
     ) -> bool:
-        """Atomically schedule new pending evidence for a completed scoped job."""
+        """Atomically schedule new pending evidence for a completed scoped job.
+
+        Returns False (never raises) when the job is missing, out of scope,
+        not processed, or already requeued MAX_REQUEUE_COUNT times.
+        """
         restore_authority(authority_json)
-        self.get_by_session(session_id, authority_json=authority_json)
+        enforce_operation(TenancyOperation.MEMORY_WRITE, {"session_id": session_id})
+        try:
+            job = self.get_by_session(session_id, authority_json=authority_json)
+        except KeyError:
+            print(json.dumps({
+                "event": "dream_requeue_refused",
+                "session_id": session_id,
+                "reason": "scope_mismatch_or_missing",
+            }, ensure_ascii=False), flush=True)
+            return False
+        if job.status != "processed":
+            print(json.dumps({
+                "event": "dream_requeue_refused",
+                "session_id": session_id,
+                "reason": "not_processed",
+                "status": job.status,
+            }, ensure_ascii=False), flush=True)
+            return False
+        if job.requeue_count >= self.MAX_REQUEUE_COUNT:
+            print(json.dumps({
+                "event": "dream_requeue_refused",
+                "session_id": session_id,
+                "reason": "requeue_cap_reached",
+                "requeue_count": job.requeue_count,
+            }, ensure_ascii=False), flush=True)
+            return False
         now = datetime.now(UTC).isoformat()
         with self._connect() as connection:
             result = connection.execute(
                 """
                 UPDATE dream_jobs SET status='pending', topics_json=?, attempt_count=0,
-                    updated_at=?, last_error=NULL, available_at=0
+                    updated_at=?, last_error=NULL, available_at=0,
+                    requeue_count=requeue_count+1
                 WHERE session_id=? AND scope_key=? AND status='processed'
+                    AND requeue_count < ?
                 """,
                 (json.dumps(topics, ensure_ascii=False), now,
-                 session_id, identity_key(authority_json)),
+                 session_id, identity_key(authority_json), self.MAX_REQUEUE_COUNT),
             )
-        return result.rowcount == 1
+        if result.rowcount != 1:
+            print(json.dumps({
+                "event": "dream_requeue_refused",
+                "session_id": session_id,
+                "reason": "requeue_raced_or_capped",
+            }, ensure_ascii=False), flush=True)
+            return False
+        return True
 
     def get_by_session(
         self, session_id: str, *, authority_json: str | None = None,
@@ -390,4 +439,5 @@ class DreamQueue:
             updated_at=str(row["updated_at"]),
             last_error=row["last_error"],
             authority_json=row["authority_json"],
+            requeue_count=int(row["requeue_count"]),
         )

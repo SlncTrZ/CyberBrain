@@ -92,6 +92,9 @@ class DreamOperations:
         reason: str | None = None,
         domain: str | None = None,
     ) -> dict:
+        # Deliberately separate from DreamReviewResolver.apply(): that is a
+        # pure in-memory batch transform of a gate result, while this method
+        # persists the resolution and triggers writeback on approval.
         existing = self._audit.review_resolution(dream_run_id, candidate_index)
         if existing is None:
             self._audit.resolve_review(

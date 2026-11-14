@@ -9,6 +9,17 @@ from cyberbrain.dreaming.gate import DreamGateResult, PromotionDecision
 
 
 class DreamReviewResolver:
+    """Pure in-memory resolver for a gate result.
+
+    This only transforms REVIEW decisions using resolutions already stored in
+    the audit store; it persists nothing and writes nothing back. The manual
+    single-candidate path is DreamOperations.review(): it records the
+    resolution and, on approval, reconstructs the candidate and triggers
+    writeback. The two intentionally differ -- apply() is the batch transform
+    for a pipeline gate result, review() is the operator action -- so do not
+    merge them without also moving persistence and writeback into apply().
+    """
+
     def __init__(self, audit_store: DreamRunAuditStore) -> None:
         self._audit_store = audit_store
 
