@@ -30,6 +30,7 @@ class SessionEpisodeLoader(Protocol):
         status: DreamStatus,
         dream_run_id: str | None = None,
         dreamed_at: datetime | None = None,
+        evidence_ids: set[str] | None = None,
     ) -> int: ...
 
 
@@ -87,12 +88,14 @@ class DreamWorker:
         if self._metrics is not None:
             self._metrics.increment("dream_jobs_started_total")
         dream_run_id: str | None = None
+        evidence_ids: set[str] = set()
         try:
             if self._quota_limiter is not None:
                 self._quota_limiter.reserve(
                     current_authority(), {QuotaResource.BACKGROUND_REASONING: 1},
                 )
             episodes = self._session_loader.load(job.session_id)
+            evidence_ids = {episode.evidence_id for episode in episodes if episode.evidence_id}
             dry_run = self._engine.dry_run(
                 episodes,
                 session_id=job.session_id,
@@ -114,6 +117,7 @@ class DreamWorker:
                 status=DreamStatus.PROCESSED,
                 dream_run_id=dream_run_id,
                 dreamed_at=datetime.now(UTC),
+                evidence_ids=evidence_ids,
             )
             self._queue.mark_processed(job.id)
             if self._metrics is not None:
@@ -141,6 +145,7 @@ class DreamWorker:
                     job.session_id,
                     status=DreamStatus.FAILED,
                     dream_run_id=dream_run_id,
+                    evidence_ids=evidence_ids,
                 )
             except Exception:
                 pass

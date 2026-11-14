@@ -149,3 +149,47 @@ def test_run_once_enqueues_once_and_then_skips_existing(tmp_path, monkeypatch) -
 
     job = scheduler.DreamQueue(queue_path).get_by_session("session-once")
     assert job.topics == ["routing"]
+
+
+def test_scheduler_requeues_completed_session_with_new_pending_evidence(tmp_path, monkeypatch):
+    points = [{"payload": {
+        "session_id": "resumed", "event_time": (datetime.now(UTC) - timedelta(hours=2)).isoformat(),
+        "topic": "new-topic", "project": "CyberBrain", "dream_status": "pending",
+    }}]
+    monkeypatch.setattr(scheduler, "qdrant_scroll_pending", lambda: points)
+    queue_path = tmp_path / "queue.sqlite"
+    monkeypatch.setenv("CYBERBRAIN_DREAM_QUEUE_DB", str(queue_path))
+    scheduler.run_once()
+    queue = scheduler.DreamQueue(queue_path)
+    job = queue.get_by_session("resumed")
+    assert queue.mark_processing(job.id)
+    queue.mark_processed(job.id)
+
+    assert scheduler.run_once(dry_run=True)["eligible_sessions"] == 1
+    assert queue.get_by_session("resumed").status == "processed"
+    assert scheduler.run_once()["enqueued_sessions"] == 1
+    requeued = queue.get_by_session("resumed")
+    assert requeued.status == "pending"
+    assert requeued.attempt_count == 0
+    assert scheduler.run_once()["skipped_existing_jobs"] == 1
+
+
+def test_scheduler_bounds_backlog_enqueue_and_continues_next_run(tmp_path, monkeypatch):
+    old = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+    points = [
+        {"payload": {"session_id": name, "event_time": old}}
+        for name in ("session-a", "session-b")
+    ]
+    monkeypatch.setattr(scheduler, "qdrant_scroll_pending", lambda: points)
+    monkeypatch.setenv("CYBERBRAIN_DREAM_QUEUE_DB", str(tmp_path / "queue.sqlite"))
+    monkeypatch.setenv("CYBERBRAIN_DREAM_SCHEDULER_MAX_JOBS", "1")
+    dry = scheduler.run_once(dry_run=True)
+    assert (dry["eligible_sessions"], dry["selected_sessions"], dry["deferred_capacity"]) == (
+        2, 1, 1,
+    )
+    first = scheduler.run_once()
+    assert first["enqueued_sessions"] == 1
+    assert first["deferred_capacity"] == 1
+    second = scheduler.run_once()
+    assert second["enqueued_sessions"] == 1
+    assert second["skipped_existing_jobs"] == 1

@@ -76,6 +76,7 @@ class QdrantSessionEpisodeLoader:
         status: DreamStatus,
         dream_run_id: str | None = None,
         dreamed_at: datetime | None = None,
+        evidence_ids: set[str] | None = None,
     ) -> int:
         value = session_id.strip()
         if not value:
@@ -102,6 +103,8 @@ class QdrantSessionEpisodeLoader:
             if dreamed_at.tzinfo is None or dreamed_at.utcoffset() is None:
                 raise ValueError("dreamed_at must include a timezone")
             payload["dreamed_at"] = dreamed_at.astimezone(UTC).isoformat()
+        if evidence_ids is not None:
+            points = [point for point in points if str(point.get("id")) in evidence_ids]
         for point in points:
             self._repository.set_payload(
                 self._collection,

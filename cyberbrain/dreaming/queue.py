@@ -127,6 +127,25 @@ class DreamQueue:
             )
         return self.get_by_session(session_id, authority_json=snapshot)
 
+    def requeue_processed(
+        self, session_id: str, topics: list[str], *, authority_json: str,
+    ) -> bool:
+        """Atomically schedule new pending evidence for a completed scoped job."""
+        restore_authority(authority_json)
+        self.get_by_session(session_id, authority_json=authority_json)
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as connection:
+            result = connection.execute(
+                """
+                UPDATE dream_jobs SET status='pending', topics_json=?, attempt_count=0,
+                    updated_at=?, last_error=NULL, available_at=0
+                WHERE session_id=? AND scope_key=? AND status='processed'
+                """,
+                (json.dumps(topics, ensure_ascii=False), now,
+                 session_id, identity_key(authority_json)),
+            )
+        return result.rowcount == 1
+
     def get_by_session(
         self, session_id: str, *, authority_json: str | None = None,
     ) -> DreamJob:

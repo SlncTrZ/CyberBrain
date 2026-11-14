@@ -233,6 +233,26 @@ def test_background_session_read_and_status_update_stay_in_scope(services):
     ]
 
 
+def test_status_update_does_not_mark_episodes_arriving_after_load(services):
+    services.memory.store(
+        content="first episode", session_id="s", agent="a", event_time=datetime.now(UTC),
+    )
+    loader = QdrantSessionEpisodeLoader(repository=services.repository, collection="episode")
+    with bind_authority(authority(agent="a", session="s")):
+        loaded = loader.load("s")
+        services.memory.store(
+            content="late episode", session_id="s", agent="a", event_time=datetime.now(UTC),
+        )
+        count = loader.update_status(
+            "s", status=DreamStatus.PROCESSED,
+            evidence_ids={episode.evidence_id for episode in loaded},
+        )
+    assert count == 1
+    assert sorted(p["payload"]["dream_status"] for p in services.repository.points.values()) == [
+        "pending", "processed",
+    ]
+
+
 def test_mcp_scoped_recall_keeps_other_project_untouched(monkeypatch, services):
     import cyberbrain.mcp.server as server
     from tests.test_cognitive_runtime_path import _path

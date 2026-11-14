@@ -179,6 +179,9 @@ def run_once(*, dry_run: bool = False) -> dict[str, Any]:
     now = datetime.now(UTC)
     quiet_minutes = int(os.environ.get("CYBERBRAIN_DREAM_SCHEDULER_QUIET_MINUTES", "60"))
     topic_limit = int(os.environ.get("CYBERBRAIN_DREAM_SCHEDULER_TOPIC_LIMIT", "3"))
+    enqueue_limit = int(os.environ.get("CYBERBRAIN_DREAM_SCHEDULER_MAX_JOBS", "5"))
+    if enqueue_limit < 1:
+        raise ValueError("CYBERBRAIN_DREAM_SCHEDULER_MAX_JOBS must be >= 1")
     if quiet_minutes < 0:
         raise ValueError("CYBERBRAIN_DREAM_SCHEDULER_QUIET_MINUTES must be >= 0")
     if topic_limit < 0:
@@ -195,6 +198,8 @@ def run_once(*, dry_run: bool = False) -> dict[str, Any]:
     enqueued = 0
     deferred_active = 0
     skipped_existing = 0
+    selected = 0
+    deferred_capacity = 0
 
     for group_key in sorted(sessions):
         candidate = sessions[group_key]
@@ -207,11 +212,15 @@ def run_once(*, dry_run: bool = False) -> dict[str, Any]:
             existing = queue.get_by_session(session_id, authority_json=candidate.authority_json)
         except KeyError:
             existing = None
-        if existing is not None:
+        if existing is not None and existing.status != "processed":
             skipped_existing += 1
             continue
 
         eligible += 1
+        if selected >= enqueue_limit:
+            deferred_capacity += 1
+            continue
+        selected += 1
         topics = top_values(candidate.topics, topic_limit)
         projects = top_values(candidate.projects, 3)
         event = {
@@ -225,8 +234,14 @@ def run_once(*, dry_run: bool = False) -> dict[str, Any]:
         }
         print(json.dumps(event, ensure_ascii=False), flush=True)
         if not dry_run:
-            queue.enqueue(session_id, topics, authority_json=candidate.authority_json)
-            enqueued += 1
+            if existing is None:
+                queue.enqueue(session_id, topics, authority_json=candidate.authority_json)
+                enqueued += 1
+            elif candidate.authority_json is not None:
+                if queue.requeue_processed(
+                    session_id, topics, authority_json=candidate.authority_json,
+                ):
+                    enqueued += 1
 
     summary = {
         "event": "dream_scheduler_summary",
@@ -237,6 +252,8 @@ def run_once(*, dry_run: bool = False) -> dict[str, Any]:
         "enqueued_sessions": enqueued,
         "deferred_active_sessions": deferred_active,
         "skipped_existing_jobs": skipped_existing,
+        "selected_sessions": selected,
+        "deferred_capacity": deferred_capacity,
         "quiet_minutes": quiet_minutes,
         "dry_run": dry_run,
     }
