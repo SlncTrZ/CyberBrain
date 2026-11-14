@@ -199,7 +199,11 @@ def test_invalid_runtime_policy_fails_closed(values):
 
 def test_settings_can_select_foreground_hybrid_without_changing_default():
     assert Settings().knowledge_retrieval_mode == "vector"
-    Settings(require_auth=False, knowledge_retrieval_mode="hybrid").validate_runtime()
+    Settings(
+        require_auth=False,
+        host="127.0.0.1",
+        knowledge_retrieval_mode="hybrid",
+    ).validate_runtime()
 
 
 def test_mcp_compact_recall_exposes_lexical_evidence_with_ranking_metadata(monkeypatch):

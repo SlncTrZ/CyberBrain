@@ -14,7 +14,7 @@ def test_require_auth_needs_token() -> None:
 
 
 def test_auth_can_be_explicitly_disabled_for_local_test_mode() -> None:
-    settings = Settings(mcp_auth_token=None, require_auth=False)
+    settings = Settings(mcp_auth_token=None, require_auth=False, host="127.0.0.1")
     settings.validate_runtime()
 
 
@@ -79,14 +79,14 @@ def test_literal_shadow_bounds_must_be_positive() -> None:
 def test_dream_mcp_wait_can_be_zero_but_not_negative() -> None:
     Settings(
         mcp_auth_token=None,
-        require_auth=False,
+        require_auth=False, host="127.0.0.1",
         dream_mcp_wait_seconds=0,
     ).validate_runtime()
 
     with pytest.raises(ConfigurationError, match="dream_mcp_wait_seconds"):
         Settings(
             mcp_auth_token=None,
-            require_auth=False,
+            require_auth=False, host="127.0.0.1",
             dream_mcp_wait_seconds=-1,
         ).validate_runtime()
 
@@ -103,7 +103,7 @@ def test_dream_mcp_poll_must_be_positive() -> None:
 def test_active_cognition_bounds_are_validated() -> None:
     Settings(
         mcp_auth_token=None,
-        require_auth=False,
+        require_auth=False, host="127.0.0.1",
         cognition_prefetch_multiplier=3,
         cognition_concept_evidence_limit=256,
     ).validate_runtime()
@@ -111,12 +111,12 @@ def test_active_cognition_bounds_are_validated() -> None:
     with pytest.raises(ConfigurationError, match="prefetch_multiplier"):
         Settings(
             mcp_auth_token=None,
-            require_auth=False,
+            require_auth=False, host="127.0.0.1",
             cognition_prefetch_multiplier=0,
         ).validate_runtime()
     with pytest.raises(ConfigurationError, match="concept_evidence_limit"):
         Settings(
             mcp_auth_token=None,
-            require_auth=False,
+            require_auth=False, host="127.0.0.1",
             cognition_concept_evidence_limit=7,
         ).validate_runtime()
