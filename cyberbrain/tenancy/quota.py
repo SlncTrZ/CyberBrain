@@ -44,8 +44,10 @@ class QuotaLimit:
             and self.window_seconds is None
         ):
             raise ValueError(f"quota window_seconds required for {self.resource.value}")
-        if self.resource is QuotaResource.RECALL_LIMIT and self.window_seconds is not None:
-            raise ValueError("recall_limit quota must not define window_seconds")
+        # RECALL_LIMIT may be windowed or windowless. A window turns it into
+        # a cumulative per-minute record budget (usage rows are accumulated by
+        # SQLiteQuotaLimiter); without a window it stays a per-call ceiling
+        # (used is always 0 and no usage row is written).
 
 
 @dataclass(frozen=True, slots=True)

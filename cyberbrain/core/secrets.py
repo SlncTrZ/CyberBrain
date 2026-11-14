@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from cyberbrain.core.errors import SensitiveDataError
 
@@ -43,7 +45,7 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "bearer_token",
-        re.compile(r"\bAuthorization\s*:\s*Bearer\s+[A-Za-z0-9._~+/=-]{12,}", re.IGNORECASE),
+        re.compile(r"\bAuthorization\s*:\s*Bearer\s+([A-Za-z0-9._~+/=-]{12,})", re.IGNORECASE),
     ),
     (
         "credential_assignment",
@@ -55,7 +57,7 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "credential_url",
-        re.compile(r"https?://[^\s/:@]+:[^\s/@]{6,}@[^\s]+", re.IGNORECASE),
+        re.compile(r"https?://[^\s/:@]+:([^\s/@]{6,})@[^\s]+", re.IGNORECASE),
     ),
 )
 
@@ -63,6 +65,9 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 @dataclass(frozen=True)
 class SecretFinding:
     kind: str
+    # Schema field the secret was found in (``topic``, ``entity_name`` ...);
+    # a schema name, never a value, so findings stay safe to log.
+    field: str | None = None
 
 
 class SecretScanner:
@@ -86,6 +91,60 @@ class SecretScanner:
         if kinds:
             joined = ", ".join(sorted(kinds))
             raise SensitiveDataError(f"sensitive data rejected before ingestion: {joined}")
+
+    def scan_dict(
+        self, mapping: Mapping[str, Any], fields: Iterable[str]
+    ) -> list[SecretFinding]:
+        """Scan only the named fields of a record mapping.
+
+        Field names are schema names (``topic``, ``entity_name`` ...), never
+        values, so findings stay safe to log. Non-string values are scanned
+        via ``repr`` so containers (``keywords``, ``context``) are covered.
+        """
+        findings: list[SecretFinding] = []
+        for field in fields:
+            value = mapping.get(field) if isinstance(mapping, Mapping) else None
+            if value is None:
+                continue
+            text = value if isinstance(value, str) else repr(value)
+            for finding in self.scan(text):
+                findings.append(SecretFinding(kind=finding.kind, field=field))
+        return findings
+
+    def assert_safe_dict(self, mapping: Mapping[str, Any], fields: Iterable[str]) -> None:
+        """Reject a record when any of the named fields contains a secret."""
+        findings = self.scan_dict(mapping, fields)
+        if findings:
+            kinds = ", ".join(sorted({finding.kind for finding in findings}))
+            locations = ", ".join(sorted({finding.field for finding in findings if finding.field}))
+            raise SensitiveDataError(
+                f"sensitive data rejected before ingestion: {kinds} (fields: {locations})"
+            )
+
+    def redact(self, text: str) -> str:
+        """Replace detected secret values with ``[REDACTED]``.
+
+        Only the secret value is replaced: patterns with a capture group
+        redact the group (the credential value); patterns without one redact
+        the whole match. Placeholders are left untouched, and values are
+        never echoed back.
+        """
+        if not text:
+            return text
+        redacted = text
+        for _kind, pattern in _PATTERNS:
+            def _replace(match: re.Match[str]) -> str:
+                if self._looks_like_placeholder(match.group(0)):
+                    return match.group(0)
+                if match.lastindex:
+                    whole = match.group(0)
+                    start, end = match.span(1)
+                    base = match.start()
+                    return whole[: start - base] + "[REDACTED]" + whole[end - base :]
+                return "[REDACTED]"
+
+            redacted = pattern.sub(_replace, redacted)
+        return redacted
 
     @staticmethod
     def _looks_like_placeholder(candidate: str) -> bool:

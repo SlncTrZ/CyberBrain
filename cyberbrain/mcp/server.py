@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -13,9 +14,10 @@ import mcp.types as types
 from mcp.server import Server
 
 from cyberbrain import __version__
-from cyberbrain.core.error_model import classify_error, not_found
+from cyberbrain.core.error_model import ErrorType, classify_error, not_found
 from cyberbrain.core.errors import ConfigurationError
 from cyberbrain.core.runtime import RuntimeServices
+from cyberbrain.core.secrets import SecretScanner
 from cyberbrain.dreaming.operations import DreamOperations
 from cyberbrain.dreaming.reason_task_inbox import DreamReasonTaskInbox
 from cyberbrain.mcp.help_reference import render_tool_reference
@@ -47,6 +49,11 @@ CONTRACT_VERSION = "1"
 SCHEMA_VERSION = str(CURRENT_SCHEMA_VERSION)
 COMPACT_RECALL_MAX_CHARS = 1_200
 _RECALL_VIEWS = {"compact", "full"}
+
+_LOGGER = logging.getLogger(__name__)
+# One scanner for read-path redaction. Detection never echoes values: only
+# the literal "[REDACTED]" reaches the client.
+_SECRET_SCANNER = SecretScanner()
 
 server = Server(PROVIDER_NAME)
 _runtime: RuntimeServices | None = None
@@ -163,11 +170,16 @@ def _project_recall_rows(rows: list[dict], *, view: str) -> list[dict]:
         content = str(projected.pop("content", "") or "")
         summary = str(projected.pop("summary", "") or "").strip()
         if summary:
-            recall_text = summary
+            # Summaries are not exempt from the compact bound: a long summary
+            # used to pass through untruncated.
+            recall_text = summary[:COMPACT_RECALL_MAX_CHARS]
             recall_text_source = "summary"
         else:
             recall_text = content[:COMPACT_RECALL_MAX_CHARS]
             recall_text_source = "content_excerpt"
+        # A secret that slipped past the ingest gate (legacy rows, or a
+        # field the gate does not scan) must not leak through recall.
+        recall_text = _SECRET_SCANNER.redact(recall_text)
 
         projected.update(
             {
@@ -182,7 +194,12 @@ def _project_recall_rows(rows: list[dict], *, view: str) -> list[dict]:
 
 
 def _error_text(exc: Exception) -> list[types.TextContent]:
-    return _json_text(classify_error(exc).as_dict())
+    envelope = classify_error(exc)
+    if envelope.type in (ErrorType.UNAVAILABLE, ErrorType.INTERNAL):
+        # The client envelope is generic for these types; keep the detail in
+        # the server log so the failure stays diagnosable.
+        _LOGGER.warning("tool error redacted from client response: %r", exc, exc_info=True)
+    return _json_text(envelope.as_dict())
 
 
 @server.list_tools()
@@ -693,6 +710,13 @@ async def call_tool(name: str, arguments: dict | None) -> list[types.TextContent
             authority = current_authority()
             if authority is None or OperationClass.WRITE not in authority.grant.operations:
                 raise ConfigurationError("approval requires canonical write authority")
+        if name in {"knowledge_store", "memory_store", "prediction_record"}:
+            # Synchronous trust-override rejections run before any quota
+            # reservation, so a call that is always rejected never consumes
+            # budget. (The same check still runs inside dispatch as defense
+            # in depth.) Dispatch-time failures after reservation stay
+            # charged: they are attempted work, not rejections.
+            _reject_identity_trust_override(args)
         _reserve_tool_quota(name, args)
         return _dispatch_tool(name, args)
     except Exception as exc:
@@ -729,7 +753,20 @@ def _reserve_tool_quota(name: str, args: dict) -> None:
         limit = args.get("limit", default_limit)
         if type(limit) is not int or limit < 1:
             raise ValueError("recall limit must be a positive integer")
-        charges[QuotaResource.RECALL_LIMIT] = limit
+        # Charge what dispatch actually fetches: the cognition path
+        # prefetches up to 3x the requested limit (capped at 50), and
+        # charging only the requested limit let prefetch run unbilled.
+        # knowledge_timeline has no prefetch and keeps the plain limit.
+        charge = limit
+        path = _cognition_path(_runtime) if _runtime is not None else None
+        if path is not None:
+            if name == "tech_find":
+                charge = path.prefetch_limit(5)
+            elif name == "ai_memory_read":
+                charge = path.prefetch_limit(5) + path.prefetch_limit(3)
+            elif name != "knowledge_timeline":
+                charge = path.prefetch_limit(limit)
+        charges[QuotaResource.RECALL_LIMIT] = charge
     if name == "knowledge_relations":
         request = RelationRecallRequest.model_validate(args)
         charges[QuotaResource.RECALL_LIMIT] = request.policy.max_nodes
@@ -985,8 +1022,10 @@ def _dispatch_tool(name: str, args: dict) -> list[types.TextContent]:
     if name == "knowledge_timeline":
         wing = args.pop("wing", None)
         source_file = args.pop("source_file", None)
+        view = _recall_view(args)
         if wing is None:
-            return _json_text(runtime.knowledge_search.timeline(**args))
+            rows = runtime.knowledge_search.timeline(**args)
+            return _json_text(_project_recall_rows(rows, view=view))
         plan = enforce_operation(TenancyOperation.KNOWLEDGE_TIMELINE, args)
         conditions = [{"key": "domain", "match": {"value": _legacy_domain(str(wing))}}]
         conditions.extend(scope_conditions(plan))
@@ -1001,7 +1040,7 @@ def _dispatch_tool(name: str, args: dict) -> list[types.TextContent]:
         )
         rows = [{"id": point["id"], **(point.get("payload") or {})} for point in points]
         rows.sort(key=lambda item: int(item.get("version", 0)), reverse=True)
-        return _json_text(rows)
+        return _json_text(_project_recall_rows(rows, view=view))
 
     if name == "memory_search":
         limit = int(args.pop("limit", 5))
@@ -1157,7 +1196,8 @@ def _dispatch_tool(name: str, args: dict) -> list[types.TextContent]:
             kind="knowledge",
             requested_limit=5,
         )
-        return _json_text(rows)
+        # Legacy alias, same compact-first projection as canonical search.
+        return _json_text(_project_recall_rows(rows, view=_recall_view(args)))
 
     if name == "ai_memory_read":
         query = str(args.pop("query"))
@@ -1166,21 +1206,29 @@ def _dispatch_tool(name: str, args: dict) -> list[types.TextContent]:
         memory_fetch = path.prefetch_limit(3) if path is not None else 3
         knowledge_rows = runtime.knowledge_search.search(query=query, limit=knowledge_fetch)
         memory_rows = runtime.memory.search(query=query, limit=memory_fetch)
+        # Legacy alias, same compact-first projection as canonical search.
+        view = _recall_view(args)
         return _json_text(
             {
-                "knowledge": _cognitive_recall(
-                    runtime,
-                    knowledge_rows,
-                    query=query,
-                    kind="knowledge",
-                    requested_limit=5,
+                "knowledge": _project_recall_rows(
+                    _cognitive_recall(
+                        runtime,
+                        knowledge_rows,
+                        query=query,
+                        kind="knowledge",
+                        requested_limit=5,
+                    ),
+                    view=view,
                 ),
-                "memory": _cognitive_recall(
-                    runtime,
-                    memory_rows,
-                    query=query,
-                    kind="episode",
-                    requested_limit=3,
+                "memory": _project_recall_rows(
+                    _cognitive_recall(
+                        runtime,
+                        memory_rows,
+                        query=query,
+                        kind="episode",
+                        requested_limit=3,
+                    ),
+                    view=view,
                 ),
             }
         )
@@ -1218,15 +1266,15 @@ def _dispatch_tool(name: str, args: dict) -> list[types.TextContent]:
         path = _cognition_path(runtime)
         fetch_limit = path.prefetch_limit(limit) if path is not None else limit
         rows = runtime.memory.search(query=query, limit=fetch_limit, channel=channel)
-        return _json_text(
-            _cognitive_recall(
-                runtime,
-                rows,
-                query=query,
-                kind="episode",
-                requested_limit=limit,
-            )
+        rows = _cognitive_recall(
+            runtime,
+            rows,
+            query=query,
+            kind="episode",
+            requested_limit=limit,
         )
+        # Legacy alias, same compact-first projection as canonical search.
+        return _json_text(_project_recall_rows(rows, view=_recall_view(args)))
 
     if name == "dream_enqueue":
         operations = _require_dream_operations()

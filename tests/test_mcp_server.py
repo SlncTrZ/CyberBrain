@@ -1,0 +1,231 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Server-side compact-first projection, quota charging, and error redaction."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from uuid import uuid4
+
+import cyberbrain.mcp.server as mcp_server
+from cyberbrain.core.error_model import ErrorType, classify_error
+from cyberbrain.core.errors import (
+    EmbeddingError,
+    ProviderResponseError,
+    StorageError,
+)
+from cyberbrain.knowledge.evolution import EvolutionOutcome, EvolutionResult
+from cyberbrain.mcp.server import call_tool
+from cyberbrain.schemas.models import EpisodeRecord, KnowledgeRecord
+from cyberbrain.tenancy import (
+    DeploymentMode,
+    IdentityScope,
+    OperationClass,
+    authority_for_authenticated_scope,
+    bind_authority,
+)
+from cyberbrain.tenancy.limiter import SQLiteQuotaLimiter
+from cyberbrain.tenancy.quota import QuotaLimit, QuotaPolicy, QuotaResource
+
+SECRET = "sk-abcdefghijklmnopqrstuvwxyz1234567890"
+CALLER_AUTHORITY = authority_for_authenticated_scope(
+    DeploymentMode.SINGLE_OWNER,
+    scope=IdentityScope(),
+    operations=frozenset(OperationClass),
+)
+
+
+class FakeMetrics:
+    def __init__(self) -> None:
+        self.counters: dict[str, int] = {}
+
+    def increment(self, name: str, value: int = 1) -> None:
+        self.counters[name] = self.counters.get(name, 0) + value
+
+
+class FakeKnowledgeSearch:
+    def __init__(self, rows) -> None:
+        self._rows = rows
+
+    def search(self, **kwargs):
+        return [dict(row) for row in self._rows]
+
+    def timeline(self, **kwargs):
+        return [dict(row) for row in self._rows]
+
+    def get(self, **kwargs):
+        return dict(self._rows[0])
+
+
+class FakeMemory:
+    def __init__(self, rows) -> None:
+        self._rows = rows
+
+    def search(self, **kwargs):
+        return [dict(row) for row in self._rows]
+
+    def get(self, **kwargs):
+        return dict(self._rows[0])
+
+    def store(self, **kwargs):
+        return EpisodeRecord(
+            id=uuid4(),
+            content=kwargs["content"],
+            session_id=kwargs["session_id"],
+            event_time=kwargs["event_time"],
+            content_hash="1" * 64,
+        )
+
+
+class FakeKnowledgeEvolution:
+    def store(self, **kwargs):
+        record = KnowledgeRecord(
+            content=kwargs["content"],
+            domain=kwargs["domain"],
+            topic=kwargs["topic"],
+            entity_type=kwargs["entity_type"],
+            entity_name=kwargs["entity_name"],
+            content_hash="0" * 64,
+        )
+        return EvolutionResult(EvolutionOutcome.INSERT_NEW, record)
+
+
+class StubCognitionPath:
+    def prefetch_limit(self, requested: int) -> int:
+        return min(50, max(requested, requested * 3))
+
+    def process_recall(self, rows, **kwargs):
+        return rows[: kwargs["requested_limit"]]
+
+
+def _runtime(rows, *, quota_limiter=None, cognition_path=None):
+    return SimpleNamespace(
+        metrics=FakeMetrics(),
+        quota_limiter=quota_limiter,
+        cognition_path=cognition_path,
+        knowledge_search=FakeKnowledgeSearch(rows),
+        knowledge_evolution=FakeKnowledgeEvolution(),
+        memory=FakeMemory(rows),
+        prediction_learning=None,
+        metacognition_calibration=None,
+    )
+
+
+def _call(monkeypatch, runtime, name, args):
+    monkeypatch.setattr(mcp_server, "_runtime", runtime)
+    with bind_authority(CALLER_AUTHORITY):
+        result = asyncio.run(call_tool(name, args))
+    return json.loads(result[0].text)
+
+
+def _row(summary="short summary", content="full content"):
+    return {"id": "k1", "score": 0.9, "content": content, "summary": summary}
+
+
+def test_tech_find_uses_compact_projection(monkeypatch) -> None:
+    result = _call(monkeypatch, _runtime([_row()]), "tech_find", {"query": "x"})
+    assert result[0]["recall_text"] == "short summary"
+    assert result[0]["recall_text_source"] == "summary"
+    assert result[0]["content_omitted"] is True
+    assert "content" not in result[0] and "summary" not in result[0]
+
+
+def test_ai_memory_read_projects_both_kinds(monkeypatch) -> None:
+    result = _call(monkeypatch, _runtime([_row()]), "ai_memory_read", {"query": "x"})
+    assert result["knowledge"][0]["recall_text"] == "short summary"
+    assert result["memory"][0]["recall_text"] == "short summary"
+    assert "content" not in result["knowledge"][0]
+    assert "content" not in result["memory"][0]
+
+
+def test_conversation_recall_uses_compact_projection(monkeypatch) -> None:
+    result = _call(
+        monkeypatch, _runtime([_row()]), "conversation_recall", {"query": "x"},
+    )
+    assert result[0]["recall_text"] == "short summary"
+    assert result[0]["content_omitted"] is True
+    assert "content" not in result[0]
+
+
+def test_knowledge_timeline_uses_compact_projection(monkeypatch) -> None:
+    rows = [{"id": "k1", "version": 2, "content": "full content", "summary": "timeline summary"}]
+    result = _call(monkeypatch, _runtime(rows), "knowledge_timeline", {
+        "domain": "ops", "topic": "t", "entity_type": "decision", "entity_name": "e",
+    })
+    assert result[0]["recall_text"] == "timeline summary"
+    assert result[0]["content_omitted"] is True
+    assert "content" not in result[0] and "summary" not in result[0]
+
+
+def test_summary_recall_text_is_truncated_at_compact_limit(monkeypatch) -> None:
+    rows = [_row(summary="s" * 2000, content="short")]
+    result = _call(monkeypatch, _runtime(rows), "knowledge_search", {"query": "x"})
+    assert len(result[0]["recall_text"]) == 1200
+    assert result[0]["content_chars"] == len("short")
+
+
+def test_recall_text_redacts_detected_secrets(monkeypatch) -> None:
+    rows = [_row(summary=None, content=f"leaked api_key={SECRET} end")]
+    result = _call(monkeypatch, _runtime(rows), "memory_search", {"query": "x"})
+    assert "[REDACTED]" in result[0]["recall_text"]
+    assert SECRET not in result[0]["recall_text"]
+
+
+def _store_args(**overrides):
+    args = {
+        "content": "Use authenticated MCP.",
+        "domain": "ops",
+        "topic": "mcp",
+        "entity_type": "decision",
+        "entity_name": "auth",
+    }
+    args.update(overrides)
+    return args
+
+
+def test_trust_override_rejection_does_not_consume_quota(monkeypatch, tmp_path) -> None:
+    policy = QuotaPolicy((QuotaLimit(QuotaResource.REQUESTS, 1, 60),))
+    limiter = SQLiteQuotaLimiter(tmp_path / "quota.sqlite", policy)
+    runtime = _runtime([], quota_limiter=limiter)
+    rejected = _call(
+        monkeypatch, runtime, "knowledge_store",
+        _store_args(identity_trust="authenticated"),
+    )
+    assert rejected["error"]["type"] == "configuration_error"
+    # The rejected call consumed no budget: a legitimate store still fits.
+    allowed = _call(monkeypatch, runtime, "knowledge_store", _store_args())
+    assert allowed["outcome"] == "insert_new"
+    # ...and the one-request budget is now spent.
+    denied = _call(monkeypatch, runtime, "knowledge_store", _store_args())
+    assert "error" in denied
+
+
+def test_prefetch_is_charged_to_recall_quota(monkeypatch, tmp_path) -> None:
+    policy = QuotaPolicy((QuotaLimit(QuotaResource.RECALL_LIMIT, 20, 60),))
+    limiter = SQLiteQuotaLimiter(tmp_path / "quota.sqlite", policy)
+    runtime = _runtime([_row()], quota_limiter=limiter, cognition_path=StubCognitionPath())
+    first = _call(monkeypatch, runtime, "knowledge_search", {"query": "x", "limit": 5})
+    assert first[0]["recall_text"] == "short summary"
+    # 5 requested x 3 prefetch = 15 charged; a second identical search would
+    # need 30 total, over the 20-record budget.
+    denied = _call(monkeypatch, runtime, "knowledge_search", {"query": "x", "limit": 5})
+    assert "error" in denied
+
+
+def test_classify_error_hides_storage_and_embedding_details() -> None:
+    storage = classify_error(StorageError("qdrant down: host 10.0.0.4:6333 refused"))
+    assert storage.type is ErrorType.UNAVAILABLE
+    assert storage.message == "service temporarily unavailable"
+    assert storage.retryable is True
+    assert "10.0.0.4" not in storage.message
+
+    embedding = classify_error(EmbeddingError("ollama /api/embeddings 500: model exploded"))
+    assert embedding.message == "service temporarily unavailable"
+    assert "exploded" not in embedding.message
+
+    provider = classify_error(ProviderResponseError("upstream 502 bad gateway"))
+    assert provider.type is ErrorType.INTERNAL
+    assert provider.message == "provider response error"
+    assert provider.retryable is False
+    assert "bad gateway" not in provider.message

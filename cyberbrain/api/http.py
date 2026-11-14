@@ -50,14 +50,20 @@ def _header_value(scope: Scope, name: bytes) -> str | None:
 
 
 def _authentication_source(scope: Scope, token: str) -> str | None:
+    """Authenticate one request; a wrong X-API-Key falls back to Bearer.
+
+    Either header alone authenticates. A wrong X-API-Key no longer blocks a
+    correct Bearer token (previously the first present header decided).
+    """
     api_key = _header_value(scope, b"x-api-key")
-    if api_key is not None:
-        return "mcp_x_api_key" if hmac.compare_digest(api_key.encode(), token.encode()) else None
+    if api_key is not None and hmac.compare_digest(api_key.encode(), token.encode()):
+        return "mcp_x_api_key"
 
     auth_header = _header_value(scope, b"authorization")
     if auth_header is not None and auth_header.lower().startswith("bearer "):
         provided = auth_header[7:].strip()
-        return "mcp_bearer" if hmac.compare_digest(provided.encode(), token.encode()) else None
+        if hmac.compare_digest(provided.encode(), token.encode()):
+            return "mcp_bearer"
     return None
 
 
@@ -92,15 +98,20 @@ class RequireAuthMiddleware:
         if self._registry is None:
             authentication_source = _authentication_source(scope, self._token)
         else:
+            # Same fallback as single-token mode: a wrong X-API-Key must not
+            # block a correct Bearer credential.
             api_key = _header_value(scope, b"x-api-key")
             bearer = _header_value(scope, b"authorization") or ""
-            credential = api_key if api_key is not None else (
+            bearer_credential = (
                 bearer[7:].strip() if bearer.lower().startswith("bearer ") else ""
             )
-            principal = self._registry.authenticate(credential)
-            authentication_source = (
-                "mcp_x_api_key" if api_key is not None else "mcp_bearer"
-            ) if principal is not None else None
+            authentication_source = None
+            if api_key is not None:
+                principal = self._registry.authenticate(api_key)
+                authentication_source = "mcp_x_api_key" if principal is not None else None
+            if principal is None and bearer_credential:
+                principal = self._registry.authenticate(bearer_credential)
+                authentication_source = "mcp_bearer" if principal is not None else None
         if authentication_source is None:
             body = json.dumps(
                 ErrorEnvelope(
@@ -173,6 +184,10 @@ def create_app(
         max_request_body_size=settings.mcp_max_request_bytes,
     )
     raw_mcp = StreamableHTTPASGIApp(session_manager)
+    # Single-owner authority is intentionally total: one shared token carries
+    # every operation on an empty scope. The token is the whole authority,
+    # which is why validate_runtime forbids disabling auth on non-loopback
+    # binds (see Settings).
     caller_authority = authority_for_authenticated_scope(
         settings.deployment_mode if not settings.principal_registry_file else 'single_owner',
         scope=IdentityScope(),
@@ -198,7 +213,13 @@ def create_app(
 
     async def ready(_request):  # noqa: ANN001, ANN202
         if readiness_probe is None:
-            return JSONResponse({"status": "ok", "provider": "cyberbrain"})
+            # No probe means readiness was never verified: report it instead
+            # of claiming ok. The production entrypoint (api/main.py) always
+            # passes a real probe, and the Dockerfile healthcheck uses it.
+            return JSONResponse(
+                {"status": "no_probe", "provider": "cyberbrain"},
+                status_code=503,
+            )
         try:
             readiness_probe()
         except Exception:
@@ -214,10 +235,14 @@ def create_app(
         if registry is not None:
             api_key = _header_value(request.scope, b"x-api-key")
             bearer = _header_value(request.scope, b"authorization") or ""
-            credential = api_key if api_key is not None else (
+            bearer_credential = (
                 bearer[7:].strip() if bearer.lower().startswith("bearer ") else ""
             )
-            principal = registry.authenticate(credential)
+            principal = None
+            if api_key is not None:
+                principal = registry.authenticate(api_key)
+            if principal is None and bearer_credential:
+                principal = registry.authenticate(bearer_credential)
             metrics_scope = principal.authority.grant.scope if principal is not None else None
             metrics_authorized = (
                 principal is not None

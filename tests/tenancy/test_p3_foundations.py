@@ -379,8 +379,8 @@ def test_quota_policy_rejects_invalid_resource_window_combinations() -> None:
         QuotaLimit(QuotaResource.REQUESTS, 1, 0)
     with pytest.raises(ValueError, match="window_seconds required"):
         QuotaLimit(QuotaResource.BACKGROUND_REASONING, 1)
-    with pytest.raises(ValueError, match="must not define window_seconds"):
-        QuotaLimit(QuotaResource.RECALL_LIMIT, 10, 60)
+    # A windowed RECALL_LIMIT is a cumulative per-minute record budget.
+    assert QuotaLimit(QuotaResource.RECALL_LIMIT, 10, 60).window_seconds == 60
     with pytest.raises(TypeError, match="amount must be an integer"):
         QuotaLimit(QuotaResource.RECALL_LIMIT, 1.5)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="amount must be an integer"):

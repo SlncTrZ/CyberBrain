@@ -8,8 +8,25 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from cyberbrain.core.errors import ConfigurationError
 from cyberbrain.tenancy import DeploymentMode, IdentityScope
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def _is_loopback_host(host: str) -> bool:
+    """True when ``host`` binds loopback only (unauthenticated local use)."""
+    return host.strip().casefold() in _LOOPBACK_HOSTS
+
 
 class Settings(BaseSettings):
+    """Deployment configuration.
+
+    Single-owner mode is deliberately permissive about *who* may call: one
+    shared token carries every operation on an empty scope. That is the
+    design of single-owner deployments, not a bug -- the token is the whole
+    authority, so it must be long, random, and kept secret. What single-owner
+    mode must never do is listen on a network interface without that token:
+    ``validate_runtime`` rejects ``require_auth=False`` on any non-loopback
+    bind address (see the check at the end of ``validate_runtime``).
+    """
     model_config = SettingsConfigDict(
         env_prefix="CYBERBRAIN_",
         extra="ignore",
@@ -41,7 +58,10 @@ class Settings(BaseSettings):
     knowledge_evolution_lock_file: str | None = None
 
     cognition_m3_m7_enabled: bool = True
-    cognition_m6_auto_accept_enabled: bool = True
+    # Default off: self-model hypotheses need human review before they are
+    # persisted as Knowledge. The readiness gate (>=20 resolved outcomes,
+    # >=3 sessions, >=3 topics) still applies when an operator opts in.
+    cognition_m6_auto_accept_enabled: bool = False
     cognition_m7_actuation_enabled: bool = True
     cognition_prefetch_multiplier: int = 3
     cognition_concept_evidence_limit: int = 256
@@ -55,11 +75,21 @@ class Settings(BaseSettings):
     trusted_agent_id: str | None = None
 
     quota_db: str = "/data/quotas.sqlite"
-    quota_requests_per_minute: int | None = None
-    quota_writes_per_minute: int | None = None
-    quota_recall_limit: int | None = None
-    quota_dream_enqueues_per_hour: int | None = None
-    quota_background_runs_per_hour: int | None = None
+    # Minimal single-owner defaults. Deliberately generous for one operator
+    # (an agent loop rarely exceeds 1-2 tool calls/second), but they turn
+    # quota enforcement on: previously every limit defaulted to None and no
+    # limiter was ever built. Override via env for more headroom; set a
+    # limit to null to disable that resource.
+    #   requests/min 600       = 10 tool calls/second sustained
+    #   writes/min 120         = 2 stores/second (embedding + upsert each)
+    #   recall records/min 5000 = ~33 max-size searches/min at 3x prefetch
+    #   dream enqueues/hour 24  = manual control path only
+    #   background runs/hour 60 = a few Dream reasoner claims per run
+    quota_requests_per_minute: int | None = 600
+    quota_writes_per_minute: int | None = 120
+    quota_recall_limit: int | None = 5000
+    quota_dream_enqueues_per_hour: int | None = 24
+    quota_background_runs_per_hour: int | None = 60
 
     dream_queue_db: str = "/data/dream_queue.sqlite"
     dream_audit_db: str = "/data/dream_audit.sqlite"
@@ -86,7 +116,9 @@ class Settings(BaseSettings):
         values = (
             (QuotaResource.REQUESTS, self.quota_requests_per_minute, 60),
             (QuotaResource.WRITES, self.quota_writes_per_minute, 60),
-            (QuotaResource.RECALL_LIMIT, self.quota_recall_limit, None),
+            # Windowed: RECALL_LIMIT is a cumulative per-minute record
+            # budget, so usage rows accumulate instead of a per-call check.
+            (QuotaResource.RECALL_LIMIT, self.quota_recall_limit, 60),
             (QuotaResource.DREAM_ENQUEUE, self.quota_dream_enqueues_per_hour, 3600),
             (QuotaResource.BACKGROUND_REASONING, self.quota_background_runs_per_hour, 3600),
         )
@@ -200,6 +232,17 @@ class Settings(BaseSettings):
         ):
             raise ConfigurationError(
                 "dream_retrieval_score_threshold must be between 0 and 1 or null"
+            )
+        # Deployment-safety gate, checked last so field-level validation
+        # errors still surface first: unauthenticated mode is only ever
+        # safe on loopback. A non-loopback bind without auth would expose
+        # the single-owner authority (every operation, empty scope) to the
+        # whole network.
+        if not self.require_auth and not _is_loopback_host(self.host):
+            raise ConfigurationError(
+                "authentication must not be disabled when the server binds a "
+                "non-loopback address; set CYBERBRAIN_HOST to 127.0.0.1 (or ::1) "
+                "for unauthenticated local use"
             )
 
     def validate_dream_worker(self) -> None:

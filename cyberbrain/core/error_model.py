@@ -51,9 +51,13 @@ def classify_error(exc: Exception) -> ErrorEnvelope:
     if isinstance(exc, ConfigurationError):
         return ErrorEnvelope(ErrorType.CONFIGURATION, str(exc), False)
     if isinstance(exc, EmbeddingError | StorageError | ProviderUnavailableError):
-        return ErrorEnvelope(ErrorType.UNAVAILABLE, str(exc), True)
+        # Generic message: storage/embedding failures can carry backend
+        # details (paths, DSNs, driver errors). The detail stays in the
+        # server log (see _error_text in mcp/server.py), never in the client
+        # envelope.
+        return ErrorEnvelope(ErrorType.UNAVAILABLE, "service temporarily unavailable", True)
     if isinstance(exc, ProviderResponseError):
-        return ErrorEnvelope(ErrorType.INTERNAL, str(exc), False)
+        return ErrorEnvelope(ErrorType.INTERNAL, "provider response error", False)
     if isinstance(exc, ValueError | TypeError | KeyError):
         return ErrorEnvelope(ErrorType.VALIDATION, str(exc), False)
     return ErrorEnvelope(ErrorType.INTERNAL, "internal CyberBrain error", False)

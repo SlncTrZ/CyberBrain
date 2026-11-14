@@ -80,13 +80,15 @@ Default ordinary-recall scope is `status=active`, `record_class=knowledge`, and 
 
 Compact response projection occurs after retrieval/ranking:
 
-- use stored `summary` as `recall_text` when present;
+- use stored `summary` as `recall_text` when present, truncated to at most 1,200 characters;
 - otherwise use at most 1,200 characters of stored `content`;
 - omit full `content` and `summary`;
 - include `recall_text_source`, original `content_chars`, and `content_omitted=true`;
 - preserve score and relevant metadata.
 
 `view=full` returns the complete canonical normalized search row. Response projection must not change storage, embeddings, filtering, ranking, provenance, or evidence semantics.
+
+`view=full` is available to any caller holding the READ grant; that is intentional -- full rows are the caller's own authorized records, and the compact default only bounds incidental payload size, it is not an access boundary. Secret values detected in compact `recall_text` are replaced with `[REDACTED]`.
 
 ## `knowledge_get`
 
@@ -264,7 +266,7 @@ See `DREAMING_SPEC.md`, `REASONER_CONTRACT.md`, and `REASONER_MCP_PROVIDER.md`.
 
 ## Compatibility aliases
 
-Legacy aliases may preserve historical response behavior when required for client compatibility. In particular, compatibility recall aliases may continue returning full payloads even though canonical `knowledge_search` and `memory_search` are compact-first.
+Compatibility recall aliases (`tech_find`, `ai_memory_read`, `conversation_recall`) and `knowledge_timeline` follow the same compact-first projection as canonical `knowledge_search` and `memory_search`. They share the same services, scope enforcement, and projection; only their input shapes stay legacy.
 
 During the schema migration window, canonical and compatibility recall accept legacy V1 rows whose V2-only recall fields are absent. Explicit V2 `record_class` / `ordinary_recall` values remain authoritative, so non-recallable V2 records stay excluded. This is one compatibility path over the canonical services, not a separate V1 API or persistence implementation.
 

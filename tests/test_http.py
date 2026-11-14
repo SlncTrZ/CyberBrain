@@ -93,7 +93,7 @@ def test_metrics_requires_auth_and_returns_numeric_snapshot() -> None:
 
 
 def test_metrics_is_available_without_auth_only_when_auth_is_disabled() -> None:
-    settings = Settings(mcp_auth_token=None, require_auth=False)
+    settings = Settings(mcp_auth_token=None, require_auth=False, host="127.0.0.1")
     app = create_app(settings, metrics=MetricsRegistry())
     with TestClient(app) as client:
         response = client.get("/metrics")
@@ -215,7 +215,7 @@ def test_mcp_rejects_wrong_auth() -> None:
 
 
 def test_mcp_can_run_without_auth_when_explicitly_disabled() -> None:
-    settings = Settings(mcp_auth_token=None, require_auth=False)
+    settings = Settings(mcp_auth_token=None, require_auth=False, host="127.0.0.1")
     app = create_app(settings)
     with TestClient(app) as client:
         response = client.post("/mcp")
@@ -227,6 +227,36 @@ def test_mcp_accepts_bearer_auth_to_reach_protocol_layer() -> None:
     with TestClient(app) as client:
         response = client.post("/mcp", headers={"Authorization": "Bearer secret"})
     assert response.status_code != 401
+
+
+def test_auth_cannot_be_disabled_on_non_loopback_bind() -> None:
+    with pytest.raises(ConfigurationError):
+        Settings(mcp_auth_token=None, require_auth=False).validate_runtime()
+    with pytest.raises(ConfigurationError):
+        create_app(Settings(mcp_auth_token=None, require_auth=False, host="0.0.0.0"))
+    Settings(mcp_auth_token=None, require_auth=False, host="127.0.0.1").validate_runtime()
+    Settings(mcp_auth_token=None, require_auth=False, host="::1").validate_runtime()
+
+
+def test_wrong_api_key_falls_back_to_bearer() -> None:
+    app = create_app(make_settings())
+    with TestClient(app) as client:
+        assert client.post("/mcp", headers={"X-API-Key": "wrong"}).status_code == 401
+        fallback = client.post("/mcp", headers={
+            "X-API-Key": "wrong", "Authorization": "Bearer secret",
+        })
+        assert fallback.status_code != 401
+        assert client.post("/mcp", headers={
+            "X-API-Key": "wrong", "Authorization": "Bearer wrong",
+        }).status_code == 401
+
+
+def test_ready_reports_no_probe_when_no_probe_configured() -> None:
+    app = create_app(make_settings())
+    with TestClient(app) as client:
+        response = client.get("/ready")
+    assert response.status_code == 503
+    assert response.json() == {"status": "no_probe", "provider": "cyberbrain"}
 
 
 def test_tool_catalog_describes_server_owned_post_storage_boundary() -> None:

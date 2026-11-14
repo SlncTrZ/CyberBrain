@@ -114,6 +114,40 @@ def test_invalid_registry_fails_closed(tmp_path, monkeypatch, data):
         PrincipalRegistry.load(path, mode=DeploymentMode.MULTI_USER)
 
 
+def _salted_verifier(secret: str, salt: str = "test-salt-1") -> str:
+    digest = hashlib.sha256((salt + secret).encode()).hexdigest()
+    return f"{salt}${digest}"
+
+
+def _registry_file(tmp_path, monkeypatch, credential: str):
+    path = tmp_path / "principals.json"
+    path.write_text(json.dumps({"schema": 1, "principals": [{
+        "principal_id": "one", "credential_env": "FIXTURE_SALTED_CREDENTIAL",
+        "scope": {"tenant": "t", "user": "u", "agent": "a"},
+        "operations": ["read", "write"],
+    }]}))
+    monkeypatch.setenv("FIXTURE_SALTED_CREDENTIAL", credential)
+    return path
+
+
+def test_salted_digest_verifier_authenticates_without_storing_secret(tmp_path, monkeypatch):
+    secret = "fixture-salted-secret"
+    path = _registry_file(tmp_path, monkeypatch, _salted_verifier(secret))
+    registry = PrincipalRegistry.load(path, mode=DeploymentMode.MULTI_USER)
+    authenticated = registry.authenticate(secret)
+    assert authenticated is not None
+    assert authenticated.principal_id == "one"
+    assert registry.authenticate("wrong-secret") is None
+    assert secret not in repr(authenticated)
+
+
+def test_bare_sha256_digest_still_authenticates(tmp_path, monkeypatch):
+    path = _registry_file(tmp_path, monkeypatch, "fixture-bare-secret")
+    registry = PrincipalRegistry.load(path, mode=DeploymentMode.MULTI_USER)
+    assert registry.authenticate("fixture-bare-secret") is not None
+    assert registry.authenticate("wrong-secret") is None
+
+
 def test_credentials_cannot_be_shared_by_distinct_principals():
     with pytest.raises(ConfigurationError, match="exactly one principal"):
         PrincipalRegistry((principal("one", "same-fixture", "t1"),

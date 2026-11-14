@@ -94,6 +94,47 @@ def test_scanner_allows_documentation_placeholders() -> None:
     scanner.assert_safe("password=REDACTED")
 
 
+def test_scan_dict_only_scans_listed_fields() -> None:
+    scanner = SecretScanner()
+    value = "sk-abcdefghijklmnopqrstuvwxyz1234567890"
+    findings = scanner.scan_dict(
+        {"topic": f"api_key={value}", "content": f"api_key={value}"},
+        fields=["topic"],
+    )
+    # The value matches two patterns (sk- key + api_key= assignment).
+    assert [finding.kind for finding in findings] == [
+        "openai_api_key",
+        "credential_assignment",
+    ]
+    assert findings[0].field == "topic"
+    assert scanner.scan_dict({"topic": "plain"}, fields=["topic"]) == []
+    assert scanner.scan_dict({"topic": f"api_key={value}"}, fields=["content"]) == []
+
+
+def test_assert_safe_dict_names_field_without_echoing_value() -> None:
+    scanner = SecretScanner()
+    value = "sk-abcdefghijklmnopqrstuvwxyz1234567890"
+    with pytest.raises(SensitiveDataError) as exc_info:
+        scanner.assert_safe_dict({"entity_name": f"key {value}"}, fields=["entity_name"])
+    assert "entity_name" in str(exc_info.value)
+    assert value not in str(exc_info.value)
+
+
+def test_redact_replaces_secret_values_but_keeps_labels() -> None:
+    scanner = SecretScanner()
+    value = "sk-abcdefghijklmnopqrstuvwxyz1234567890"
+    assert scanner.redact(f"api_key={value}") == "api_key=[REDACTED]"
+    assert (
+        scanner.redact(f"Authorization: Bearer {value}tail")
+        == "Authorization: Bearer [REDACTED]"
+    )
+    assert scanner.redact(f"pasted {value} here") == "pasted [REDACTED] here"
+    assert value not in scanner.redact(f"api_key={value}")
+    # Placeholders and clean text pass through untouched.
+    assert scanner.redact("api_key=${TOKEN}") == "api_key=${TOKEN}"
+    assert scanner.redact("nothing secret here") == "nothing secret here"
+
+
 def test_memory_rejects_secret_before_embedding_or_storage() -> None:
     embedding = CountingEmbedding()
     repository = NoopRepository()
