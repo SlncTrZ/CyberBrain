@@ -3,7 +3,7 @@ services:
     image: qdrant/qdrant:v1.19.0
     restart: "no"
     environment:
-      QDRANT__SERVICE__API_KEY: integration-qdrant-key
+      QDRANT__SERVICE__API_KEY: ${QDRANT__SERVICE__API_KEY}
     volumes:
       - qdrant-it-data:/qdrant/storage
 
@@ -37,14 +37,14 @@ services:
       CYBERBRAIN_HOST: 0.0.0.0
       CYBERBRAIN_PORT: 8767
       CYBERBRAIN_QDRANT_URL: http://qdrant:6333
-      CYBERBRAIN_QDRANT_API_KEY: integration-qdrant-key
+      CYBERBRAIN_QDRANT_API_KEY: ${CYBERBRAIN_QDRANT_API_KEY}
       CYBERBRAIN_KNOWLEDGE_COLLECTION: cyberbrain_knowledge
       CYBERBRAIN_EPISODIC_COLLECTION: cyberbrain_episodic
       CYBERBRAIN_EMBEDDING_URL: http://embedding:11434
       CYBERBRAIN_EMBEDDING_MODEL: nomic-embed-text
       CYBERBRAIN_EMBEDDING_DIMENSION: 768
       CYBERBRAIN_EMBEDDING_VERSION: nomic-embed-text@v1
-      CYBERBRAIN_MCP_AUTH_TOKEN: integration-mcp-token
+      CYBERBRAIN_MCP_AUTH_TOKEN: ${CYBERBRAIN_MCP_AUTH_TOKEN}
       CYBERBRAIN_REQUIRE_AUTH: "true"
       CYBERBRAIN_KNOWLEDGE_EVOLUTION_LOCK_FILE: /data/knowledge_evolution.lock
     volumes:
@@ -84,7 +84,7 @@ services:
       retries: 3
     environment:
       CYBERBRAIN_QDRANT_URL: http://qdrant:6333
-      CYBERBRAIN_QDRANT_API_KEY: integration-qdrant-key
+      CYBERBRAIN_QDRANT_API_KEY: ${CYBERBRAIN_QDRANT_API_KEY}
       CYBERBRAIN_KNOWLEDGE_COLLECTION: cyberbrain_knowledge
       CYBERBRAIN_EPISODIC_COLLECTION: cyberbrain_episodic
       CYBERBRAIN_EMBEDDING_URL: http://embedding:11434

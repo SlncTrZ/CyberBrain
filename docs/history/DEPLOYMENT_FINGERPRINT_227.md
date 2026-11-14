@@ -378,3 +378,10 @@ A mismatch between this record and the host is **information, not a defect to pa
 over**. Re-measure, identify which change was intended, and update this record in the
 same change that alters the deployment. Never edit this file to match an unexplained
 runtime state, and never treat it as the source of truth for the host configuration.
+
+## 2026-10-31 — Dream scheduler rework (dreamfix image)
+
+- Change: `queue.requeue_processed()` + `CYBERBRAIN_DREAM_SCHEDULER_MAX_JOBS` (default 5) + `evidence_ids` filter in session/worker. Source recorded in commit `0a39c43` (2026-11-14, "feat(dreaming): requeue processed sessions and cap scheduler jobs").
+- Image: `cyberbrain:0.4.0-dreamfix-20261031`, Id `sha256:1c208ce9b7d791c011cf831e706b1c7a17795ad9eb106d298e9dc924c8a8adfb`, Created 2026-10-31T10:27:09+07:00. Running on `cyberbrain-dream-scheduler` and `cyberbrain-dream-worker` (verified 2026-11-14); main `cyberbrain` / reasoner / reasoner-router remain on `cyberbrain:0.4.0`.
+- Host compose (`/home/dinhtc/docker-all/docker-compose.yml`) references `cyberbrain:0.4.0-dreamfix-20261031` at lines 230, 264.
+- Qdrant: running `qdrant/qdrant:1.20.1` (verified 2026-11-14 via API `/`, container recreated 2026-11-13 19:32Z). Repo compose pin updated v1.19.0 -> v1.20.1 and host compose `latest` -> `v1.20.1` in this change; no downgrade was performed.

@@ -176,7 +176,7 @@ services:
       REASONER_OLLAMA_NUM_PREDICT: ${REASONER_OLLAMA_NUM_PREDICT:-700}
 
   qdrant:
-    image: qdrant/qdrant:v1.19.0
+    image: qdrant/qdrant:v1.20.1
     container_name: cyberbrain-qdrant
     restart: unless-stopped
     volumes:

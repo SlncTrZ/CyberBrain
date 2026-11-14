@@ -28,3 +28,20 @@ or automated test result alone does not establish deployed-runtime behavior.
 When current and historical documents differ, current guidance and canonical specs take precedence.
 Source acceptance, deployment acceptance, and longitudinal live evaluation are separate.
 See [Source Acceptance](SOURCE_ACCEPTANCE.md) and [Live Evaluation](LIVE_EVALUATION.md).
+
+## Development
+
+Local development uses a virtual environment outside the repo checkout:
+on mounts where symlinks are blocked (for example CIFS network shares) a
+CPython venv cannot be created inside the repo (it needs a `lib64` symlink).
+Run `./scripts/setup-dev-venv.sh` — it creates `~/.venvs/cyberbrain` and
+installs the package editable with dev extras. Then:
+
+```bash
+source ~/.venvs/cyberbrain/bin/activate
+~/.venvs/cyberbrain/bin/pytest
+~/.venvs/cyberbrain/bin/ruff check cyberbrain tests
+```
+
+CI/Docker remains the authoritative test runner; the local venv is for
+day-to-day development only.
