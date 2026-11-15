@@ -385,3 +385,10 @@ runtime state, and never treat it as the source of truth for the host configurat
 - Image: `cyberbrain:0.4.0-dreamfix-20261031`, Id `sha256:1c208ce9b7d791c011cf831e706b1c7a17795ad9eb106d298e9dc924c8a8adfb`, Created 2026-10-31T10:27:09+07:00. Running on `cyberbrain-dream-scheduler` and `cyberbrain-dream-worker` (verified 2026-11-14); main `cyberbrain` / reasoner / reasoner-router remain on `cyberbrain:0.4.0`.
 - Host compose (`/home/dinhtc/docker-all/docker-compose.yml`) references `cyberbrain:0.4.0-dreamfix-20261031` at lines 230, 264.
 - Qdrant: running `qdrant/qdrant:1.20.1` (verified 2026-11-14 via API `/`, container recreated 2026-11-13 19:32Z). Repo compose pin updated v1.19.0 -> v1.20.1 and host compose `latest` -> `v1.20.1` in this change; no downgrade was performed.
+
+## 2026-11-15 — v0.4.1 deploy + F2 manual burn-down (Amara approved option B)
+
+- Release: `_version.py` 0.4.0 -> 0.4.1, commit `f7d7dc2`, annotated tag `v0.4.1` (not pushed). Fix-all commits `0a39c43`..`04d9f0f` verified 960 passed, 1 skipped, ruff clean.
+- Image: `cyberbrain:0.4.1`, Id `sha256:f3115873528986c6b6459179c14026362e8ce47f0d5b40a380cd01b8eea44a20`, built 2026-11-15 16:33 +07 from the tagged commit; container self-reports `0.4.1`. Single image now runs all 5 services — the dreamfix split (P0#1 drift) is closed.
+- Host compose (`/home/dinhtc/docker-all/docker-compose.yml`, backup `docker-compose.yml.bak-20261115-0.4.1`): image pins `0.4.0` -> `0.4.1` (lines 112, 161, 193) and `0.4.0-dreamfix-20261031` -> `0.4.1` (lines 230, 264); `CYBERBRAIN_DREAM_SCHEDULER_MAX_JOBS` 1 -> 5 (line 246) — compose had pinned 1, overriding the new code default of 5. `docker compose config -q` OK; all 5 services recreated, healthy, `/health` ok, `/ready` 200. Qdrant untouched.
+- F2 burn-down: backlog at deploy 134 sessions / 1,672 points (scheduler run 2026-11-14 23:50 UTC). Manual `--once` runs enqueued everything: 5 + 20 + 109 (cap via `CYBERBRAIN_DREAM_SCHEDULER_MAX_JOBS` env override on `docker exec`); queue at ~16:44 +07: pending 127, processing 1, processed 1,237, failed 1 (pre-existing). Worker pace ~1 job / 1.25 min after warmup; full drain ETA ~3 h from enqueue.
