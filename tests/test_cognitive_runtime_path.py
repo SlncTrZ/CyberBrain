@@ -5,9 +5,12 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import pytest
+
 from cyberbrain.cognition.runtime_path import CognitiveRuntimePath
 from cyberbrain.core.metrics import MetricsRegistry
 from cyberbrain.lifecycle import MemoryLifecycleService
+from cyberbrain.salience import SalienceScopeError
 from cyberbrain.schemas.models import EpisodeRecord, IdentityTrust
 from cyberbrain.self_model import SelfModelPersistence, SelfModelService
 from cyberbrain.tenancy import IdentityScope, TrustedIdentityEvidence
@@ -126,6 +129,74 @@ def test_recall_path_activates_m3_m4_m5_and_event_driven_m7() -> None:
     assert result[0]["_cognition"]["m4_active_concepts"]
     assert any("access_count" in payload for _collection, _id, payload in repository.updates)
     assert any(payload.get("ordinary_recall") is False for _c, _id, payload in repository.updates)
+
+
+def test_recall_scope_check_fires_on_cross_scope_rows_in_scoped_call() -> None:
+    repository = FakeRepository()
+    rows = _knowledge_rows(count=2)
+    rows[0]["agent"] = "agent-a"
+    rows[1]["agent"] = "agent-b"
+    path = _path(repository)
+    with pytest.raises(SalienceScopeError, match="share one authorized scope"):
+        path.process_recall(
+            rows,
+            query="adapter design architecture",
+            kind="knowledge",
+            requested_limit=2,
+            trusted_identity=_trusted_identity(),
+            now=NOW,
+        )
+
+
+def test_recall_scope_check_passes_when_scoped_rows_share_enforced_dimension() -> None:
+    repository = FakeRepository()
+    rows = _knowledge_rows(count=2)
+    rows[0]["agent"] = "agent-a"
+    rows[0]["project"] = "alpha"
+    rows[0]["session_id"] = "session-1"
+    rows[1]["agent"] = "agent-a"
+    rows[1]["project"] = "beta"
+    rows[1]["session_id"] = "session-2"
+    for row in rows:
+        repository.payloads[row["id"]] = {
+            key: value for key, value in row.items() if key not in {"id", "score"}
+        }
+    path = _path(repository)
+    result = path.process_recall(
+        rows,
+        query="adapter design architecture",
+        kind="knowledge",
+        requested_limit=2,
+        trusted_identity=_trusted_identity(),
+        now=NOW,
+    )
+    assert len(result) == 2
+
+
+def test_recall_ignores_stored_labels_in_single_owner_call() -> None:
+    repository = FakeRepository()
+    rows = _knowledge_rows(count=3)
+    rows[0]["project"] = "alpha"
+    rows[0]["agent"] = "agent-a"
+    rows[0]["session_id"] = "session-1"
+    rows[1]["project"] = "beta"
+    rows[1]["agent"] = "agent-b"
+    rows[1]["session_id"] = "session-2"
+    rows[2]["project"] = None
+    for row in rows:
+        repository.payloads[row["id"]] = {
+            key: value for key, value in row.items() if key not in {"id", "score"}
+        }
+    path = _path(repository)
+    result = path.process_recall(
+        rows,
+        query="adapter design architecture",
+        kind="knowledge",
+        requested_limit=3,
+        project="CyberBrain",
+        now=NOW,
+    )
+    assert len(result) == 3
 
 
 def test_exact_recall_reactivates_suppressed_normal_record_but_not_self_model_class() -> None:

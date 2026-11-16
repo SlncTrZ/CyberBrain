@@ -50,6 +50,19 @@ _IMPORTANCE = {
 }
 
 
+# Row payload field for each authorization scope dimension. Rows are Qdrant
+# payloads, so the stored identity fields are the row's own scope; the
+# session dimension is stored as ``session_id`` (tenancy write attribution
+# maps "session" -> "session_id" at store time).
+_SCOPE_DIMENSION_FIELDS: tuple[tuple[str, str], ...] = (
+    ("tenant", "tenant"),
+    ("user", "user"),
+    ("agent", "agent"),
+    ("project", "project"),
+    ("session", "session_id"),
+)
+
+
 class CognitiveRuntimePath:
     """Server-owned event path activating M3–M7 without widening authorization.
 
@@ -118,6 +131,7 @@ class CognitiveRuntimePath:
             return rows[:requested_limit]
         instant = (now or datetime.now(UTC)).astimezone(UTC)
         scope_marker = self._scope_marker(trusted_identity, project=project)
+        enforced_dimensions = self._enforced_scope_dimensions(trusted_identity)
         identity = WorkingMemoryIdentity(
             scope_marker=scope_marker,
             session_id=self._session_id(trusted_identity, explicit=session_id),
@@ -140,7 +154,14 @@ class CognitiveRuntimePath:
                 recurrence=topics.get(str(row.get("topic") or "").strip().casefold(), 0),
             )
             salience_inputs[candidate_id] = signals
-            candidates.append(SalienceCandidate(candidate_id, scope_marker, signals))
+            candidates.append(
+                SalienceCandidate(
+                    candidate_id,
+                    scope_marker,
+                    signals,
+                    scope_dimensions=self._row_scope_dimensions(row, enforced_dimensions),
+                )
+            )
             row_by_candidate[candidate_id] = row
 
         advisory = self.salience.assess(candidates)
@@ -587,6 +608,62 @@ class CognitiveRuntimePath:
         if project and "project=" not in "|".join(parts):
             parts.append(f"project={project}")
         return "trusted|" + "|".join(parts or ["single_owner"])
+
+    @staticmethod
+    def _enforced_scope_dimensions(
+        identity: TrustedIdentityEvidence | None,
+    ) -> frozenset[str]:
+        """Dimensions the caller is actually constrained to.
+
+        Only dimensions present in the caller's authority grant or trusted
+        identity constrain the recall. In single-owner mode both are empty,
+        so nothing is enforced: stored project/agent/session labels are
+        attribution there, not authorization boundaries, and rows in one
+        authorized recall legitimately vary in them (episodes are ~one
+        session each; knowledge rows mix projects). Enforcing stored labels
+        as scope would fail routine recalls. In a scoped deployment the
+        storage filter already restricts rows to these dimensions, so a row
+        disagreeing on one is a genuine cross-scope mix and the salience
+        check must fire.
+        """
+        dimensions: set[str] = set()
+        authority = current_authority()
+        if authority is not None:
+            dimensions.update(authority.grant.scope.as_dict().keys())
+        if identity is not None:
+            dimensions.update(identity.scope.as_dict().keys())
+        return frozenset(dimensions)
+
+    @staticmethod
+    def _row_scope_dimensions(
+        row: dict[str, Any], enforced: frozenset[str]
+    ) -> tuple[tuple[str, tuple[str, ...]], ...]:
+        """Per-row scope dimensions, restricted to enforced dimensions.
+
+        Values come from the row's own stored identity fields, stripped,
+        de-duplicated and sorted the same way the advisor renders them.
+        Dimensions the caller is not constrained to are omitted: such rows
+        fall back to the call-level marker in the advisor instead of
+        tripping the check on attribution labels. Dirty labels are dropped
+        rather than crashing the recall (row payloads predate validation).
+        """
+        if not enforced:
+            return ()
+        dimensions: list[tuple[str, tuple[str, ...]]] = []
+        for dimension, field in _SCOPE_DIMENSION_FIELDS:
+            if dimension not in enforced:
+                continue
+            raw = row.get(field)
+            if isinstance(raw, str):
+                candidates = (raw,)
+            elif isinstance(raw, (list, tuple)):
+                candidates = tuple(item for item in raw if isinstance(item, str))
+            else:
+                continue
+            values = tuple(sorted({value.strip() for value in candidates if value.strip()}))
+            if values:
+                dimensions.append((dimension, values))
+        return tuple(dimensions)
 
     @staticmethod
     def _session_id(identity: TrustedIdentityEvidence | None, *, explicit: str | None) -> str:
