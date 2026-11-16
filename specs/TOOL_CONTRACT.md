@@ -168,6 +168,8 @@ Optional episodic metadata follows `MEMORY_SCHEMA.md`. New ordinary episodes def
 
 When one server-configured trusted agent identity is bound after successful MCP authentication, Prediction Learning is narrowed to that agent. Caller-supplied `agent` values cannot substitute another identity: record/observe/pending/calibration operations force the trusted agent, and resolution verifies that the referenced Prediction belongs to it before Outcome persistence. Without trusted identity binding, existing `single_owner` behavior remains unchanged.
 
+`record_prediction` enforces a wall-clock bound on `event_time`: an `event_time` more than 5 minutes in the future (clock-skew allowance) or more than 1 hour in the past is rejected. A prediction must be recorded near real-time; a future or stale timestamp is a retrospective reconstruction, not a prediction.
+
 ### `prediction_record`
 
 Requires:
@@ -259,6 +261,14 @@ Lists unresolved evidence-gated candidates requiring review.
 Records an approve/reject decision with reviewer provenance for one existing review candidate.
 
 No Dreaming tool has direct Knowledge write authority. Reasoning results still pass evidence validation, promotion policy, optional review, and Knowledge Evolution before durable Knowledge can change.
+
+### Promotion gate
+
+Promotion is calibrated from production audit data: `promote_threshold` is 0.75 and `review_threshold` is 0.45, with `promotion_confidence = 0.40 * reasoner_confidence + 0.60 * evidence_strength` and `evidence_strength = 0.50 * count + 0.30 * verification + 0.20 * diversity`. A candidate at or above the promote threshold promotes only when it is structurally eligible — at least 3 evidence items, or every evidence item strong-verified (`user_confirmed`, `tested`, `observed`); otherwise it stays in review.
+
+### Scheduler throughput
+
+The nightly Dream scheduler enqueues at most `CYBERBRAIN_DREAM_SCHEDULER_MAX_JOBS` sessions per run (default 5), oldest first; a value below 1 is rejected. The cap is read from the environment at run time.
 
 Dream evidence selection remains causally bounded and focal-topic scoped. The completed session is primary evidence; historical semantic recall is supplementary. Long transcripts must be reduced to bounded local evidence rather than copied wholesale into reasoning prompts. Explicit project mismatches, future leakage, fabricated evidence, and focal-intent violations must fail closed or be rejected before promotion.
 

@@ -15,6 +15,10 @@ The routing invariant is:
 MCP is handled by the Dream worker before fallback routing. The configured LLM route service only
 receives micro-tasks that were not completed through MCP within the common run-level wait window.
 
+The nightly scheduler enqueues at most `CYBERBRAIN_DREAM_SCHEDULER_MAX_JOBS` sessions per run
+(default 5, oldest first). The cap is read from the environment at run time; it bounds one
+night's Dream throughput without changing the routing above.
+
 ## Configure routes
 
 Copy config/dream-routes.example.json to config/dream-routes.json, then replace the placeholder

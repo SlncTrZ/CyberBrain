@@ -1,14 +1,21 @@
 # Project Status
 
-Snapshot: 2026-10-09, Asia/Saigon. This is dated evidence, not a live status endpoint.
+Snapshot: 2026-11-16, Asia/Saigon. This is dated evidence, not a live status endpoint.
 Use runtime health/readiness probes and the published GitHub release when making operational decisions.
+
+## 2026-11-16 Snapshot
+
+- The current release is live on all 5 services (single image, HEAD 1c5b66f, tree clean); the tag is local-only.
+- Fix-all commits 0a39c43, 8bb7f1b, 0afe615, 89492df, 9bfa7bf, 04d9f0f; test suite 960 passed, 1 skipped.
+- F2 dream backlog fully drained 2026-11-15: queue pending 0, processed 1,365, audit decisions 5,371.
+- First nightly run on the current release fired 2026-11-15 23:50 UTC and enqueued 0 sessions — no new sessions were pending, so the cap of 5 sessions per night is not yet proven with live jobs.
 
 ## Source, Release & Runtime Identity
 
 | Layer | Observed state |
 | --- | --- |
 | Source package | Version authority is `cyberbrain/_version.py`; build metadata, CI, and tags derive from it |
-| Working checkout | Docs consolidation (README/PLAN/runtime index); small uncommitted post-release closure edits retained |
+| Working checkout | Current release live; HEAD 1c5b66f, tree clean |
 | Latest public release | See the repository's GitHub Releases page; do not trust a version literal copied into docs |
 | Production corpus | Validated schema-V2 cutover complete; V2 stage tooling remains canonical for future migrations |
 | Cognitive path | M3–M7 wired on the normal authenticated recall/store path; M6 fail-closed, M7 event-driven |
@@ -38,7 +45,7 @@ C1–C5 are source-complete. What remains is intentionally operational and evide
 
 1. **F0 — Production convergence:** verify the exact deployed source/image fingerprint, provider catalog/contract fingerprint, service health/restarts, backup coverage, and rollback target. A provider version response alone is not an image fingerprint.
 2. **F1 — Closed-loop live adoption:** verify supported integrations actually invoke the prospective pre-action/outcome seam. Genuine trusted Prediction/Outcome evidence must grow naturally; the M6 floor above stays in force.
-3. **F2 — Dream review debt burn-down:** re-measure backlog size, age, duplicate rate, project distribution, write yield, and block reasons after the review fixes are deployed. Throughput must meet/exceed inflow without mass approval or lowered gates.
+3. **F2 — Dream review debt burn-down: DONE 2026-11-15.** The backlog was fully drained by manual burn-down after the current-release deploy (queue pending 0, processed 1,365, audit decisions 5,371); the first nightly run on the current release (2026-11-15 23:50 UTC) fired clean and enqueued 0 sessions because none were pending. What remains unproven is throughput at the cap of 5 sessions per night with live jobs — verify after a night with new sessions. Throughput must meet/exceed inflow without mass approval or lowered gates.
 4. **F3 — Longitudinal effectiveness:** evaluate M6 calibration/self-model usefulness, M7 false-suppression/reactivation precision, Dream write yield/false promotion, retrieval latency/reliability, typed-relation usefulness, provider reliability, and resource safety on real work. Calendar age alone never passes a gate.
 5. **F4 — Product/operations closure:** verify supported clients refresh the current provider catalog, rehearse coordinated backup/restore and rollback, keep documentation/evidence minimal, and close any reproducible deployment or recovery defect.
 
@@ -46,7 +53,7 @@ Global Workspace or additional broad cognitive architecture is not a completion 
 
 ## Documentation Scope
 
-Current guides are reconciled against the source on 2026-10-09. The [documentation index](README.md)
+Current guides are reconciled against the source on 2026-11-16. The [documentation index](README.md)
 provides task-oriented navigation; [Source Acceptance](SOURCE_ACCEPTANCE.md) defines the source gate
 and [Live Evaluation](LIVE_EVALUATION.md) defines post-deployment review. Historical snapshots in
 [history/](history/README.md) retain past behavior and are non-normative.
