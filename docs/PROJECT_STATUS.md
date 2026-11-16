@@ -5,7 +5,7 @@ Use runtime health/readiness probes and the published GitHub release when making
 
 ## 2026-11-16 Snapshot
 
-- The current release is live on all 5 services (single image, HEAD 1c5b66f, tree clean); the tag is local-only.
+- The current release is live on all 5 services (single image, HEAD ef3437c, tree clean); release tags for the two latest releases pushed 2026-11-16.
 - Fix-all commits 0a39c43, 8bb7f1b, 0afe615, 89492df, 9bfa7bf, 04d9f0f; test suite 960 passed, 1 skipped.
 - F2 dream backlog fully drained 2026-11-15: queue pending 0, processed 1,365, audit decisions 5,371.
 - First nightly run on the current release fired 2026-11-15 23:50 UTC and enqueued 0 sessions — no new sessions were pending, so the cap of 5 sessions per night is not yet proven with live jobs.
@@ -15,7 +15,7 @@ Use runtime health/readiness probes and the published GitHub release when making
 | Layer | Observed state |
 | --- | --- |
 | Source package | Version authority is `cyberbrain/_version.py`; build metadata, CI, and tags derive from it |
-| Working checkout | Current release live; HEAD 1c5b66f, tree clean |
+| Working checkout | Current release live; HEAD ef3437c, tree clean |
 | Latest public release | See the repository's GitHub Releases page; do not trust a version literal copied into docs |
 | Production corpus | Validated schema-V2 cutover complete; V2 stage tooling remains canonical for future migrations |
 | Cognitive path | M3–M7 wired on the normal authenticated recall/store path; M6 fail-closed, M7 event-driven |
