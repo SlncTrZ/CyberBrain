@@ -219,6 +219,10 @@ Schema V2 migration follows these rules:
 - never fabricate missing tenant/user/agent/session metadata;
 - a raw record that cannot satisfy canonical Episode requirements safely is preserved as `record_class=migration_quarantine` in the Knowledge collection rather than dropped or converted using invented values.
 
+## Embedding truncation flag
+
+The embedding backend vectors only the first 8,192 characters of stored content. When normalized content exceeds that bound the server sets `extensions.embedding_truncated = true`, so consumers know the stored vector covers a prefix of the text; the stored `content` itself is never truncated. The flag is server-owned and must not be set by callers.
+
 ## Example
 
 ```yaml

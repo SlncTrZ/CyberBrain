@@ -319,6 +319,14 @@ provider_unavailable
 internal_error
 ```
 
+Retryability follows the failure class, not the transport: budget/quota
+exhaustion maps to `rate_limited` and dependency outages map to
+`provider_unavailable`, both of which are retryable after a bounded backoff.
+Validation, authentication, authorization, configuration, `not_found` and
+`conflict` failures are not retryable unchanged. A provider MUST NOT report
+quota exhaustion as a configuration error, because clients would reconfigure
+instead of backing off.
+
 Do not expose:
 
 - credentials

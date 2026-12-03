@@ -303,3 +303,7 @@ updated_at: 2026-09-04T15:20:31.123Z
 ## Typed relation extension
 
 `extensions.relations` is a reserved, strict schema-v1 namespace for canonical Knowledge assertions. It carries stable scoped entity references, target version anchors, typed evidence, relationship kind/status and validity intervals. Parent Knowledge schema remains unchanged. Admission, review authority and relation-only Evolution are specified in `RELATION_TRAVERSAL.md`. Indexed traversal and caller path output are planned; ordinary retrieval does not follow these assertions yet.
+
+## Embedding truncation flag
+
+The embedding backend vectors only the first 8,192 characters of stored content. When normalized content exceeds that bound the server sets `extensions.embedding_truncated = true`, so consumers know the stored vector covers a prefix of the text; the stored `content` itself is never truncated. The flag is server-owned and must not be set by callers.

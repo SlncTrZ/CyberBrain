@@ -10,17 +10,17 @@ When a registry is configured it is the only MCP credential authority; the legac
 
 `agent_ready` requires exactly one configured agent. `multi_user` requires exactly one tenant and user. Configure one agent as well when using trusted Prediction/M6 behavior. Every present write-attribution dimension must become a singleton. Optional contextual project/session fields remain inside the required principal boundary; a constrained selector may only narrow its grant.
 
-Broader modes require all of:
+Admission quotas are enforced in every deployment mode, including the default `single_owner`:
 
-| Setting | Meaning |
-| --- | --- |
-| `CYBERBRAIN_QUOTA_REQUESTS_PER_MINUTE` | Foreground tool admission |
-| `CYBERBRAIN_QUOTA_WRITES_PER_MINUTE` | Canonical write operation admission |
-| `CYBERBRAIN_QUOTA_RECALL_LIMIT` | Maximum requested recall size |
-| `CYBERBRAIN_QUOTA_DREAM_ENQUEUES_PER_HOUR` | Explicit Dream enqueue admission |
-| `CYBERBRAIN_QUOTA_BACKGROUND_RUNS_PER_HOUR` | Internal Dream run / external reason-lease work admission |
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `CYBERBRAIN_QUOTA_REQUESTS_PER_MINUTE` | 600 / minute | Foreground tool admission |
+| `CYBERBRAIN_QUOTA_WRITES_PER_MINUTE` | 120 / minute | Canonical write operation admission |
+| `CYBERBRAIN_QUOTA_RECALL_LIMIT` | 30000 records / minute | Cumulative record budget, not a per-call ceiling: search charges its requested limit times the cognition prefetch factor (capped at 50), prediction read tools charge their two-source scan, and timeline charges its limit |
+| `CYBERBRAIN_QUOTA_DREAM_ENQUEUES_PER_HOUR` | 24 / hour | Explicit Dream enqueue admission |
+| `CYBERBRAIN_QUOTA_BACKGROUND_RUNS_PER_HOUR` | 60 / hour | Internal Dream run / external reason-lease work admission |
 
-Quotas use `CYBERBRAIN_QUOTA_DB` (default `/data/quotas.sqlite`). Tenant budgets aggregate agents/users; user budgets are partitioned by tenant. Reservations use one SQLite transaction, survive process restarts, and do not partially consume another resource on rejection. No new Qdrant collection is used. Over-budget worker jobs return to pending until the next window without consuming retries or changing evidence.
+Setting a limit to null disables that resource. Quotas use `CYBERBRAIN_QUOTA_DB` (default `/data/quotas.sqlite`). Tenant budgets aggregate agents/users; user budgets are partitioned by tenant. Reservations use one SQLite transaction, survive process restarts, and do not partially consume another resource on rejection. No new Qdrant collection is used. Over-budget worker jobs return to pending until the next window without consuming retries or changing evidence.
 
 `CYBERBRAIN_MCP_MAX_SESSIONS` defaults to 256 and `CYBERBRAIN_MCP_MAX_REQUEST_BYTES` to 2097152. The supported MCP SDK owns admission, idle-session cleanup, credential/session matching and body bounds. Numeric telemetry is bounded in memory; scoped metrics report the authorized tenant/user partition only and require review/admin authority.
 

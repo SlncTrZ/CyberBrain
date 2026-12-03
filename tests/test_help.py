@@ -19,7 +19,7 @@ def test_help_returns_runtime_contract_without_runtime(monkeypatch) -> None:
     assert "provider_name: cyberbrain" in text
     assert "contract_version: 1" in text
     assert "schema_version: 2" in text
-    assert "updated_at: 2026-10-02" in text
+    assert "updated_at: 2026-12-03" in text
     assert "CyberBrain Tool Guide" in text
     header, content = text.split("\n\n", 1)
     digest = hashlib.sha256(content.encode("utf-8")).hexdigest()

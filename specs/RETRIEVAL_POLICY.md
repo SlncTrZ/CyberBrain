@@ -164,7 +164,7 @@ content_omitted = true
 
 `view=full` returns the complete canonical normalized search row and is intended for focused follow-up when full detail is actually required. Projection occurs after retrieval/ranking and therefore must not alter embeddings, similarity score, lifecycle filtering, evidence provenance, or stored records.
 
-Legacy compatibility aliases may retain historical full-payload behavior; they do not define the canonical retrieval contract.
+Legacy compatibility aliases follow the same compact-first projection; only their input shapes stay historical. They do not define the canonical retrieval contract.
 
 ## Failure behavior
 

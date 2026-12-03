@@ -56,7 +56,7 @@ Canonical `knowledge_search` and `memory_search` use compact-first MCP response 
 - Compact rows expose `recall_text_source`, original `content_chars`, and `content_omitted=true`.
 - `view=full` preserves the complete row; `knowledge_get(id)` / `memory_get(id)` return one selected full record without a second semantic search.
 
-Compatibility aliases retain their legacy response behavior. This boundary mutates nothing stored.
+Compatibility aliases share the same compact-first projection as the canonical tools: they only keep their legacy input shapes, not legacy payload size. This boundary mutates nothing stored.
 
 ## Post-storage cognition boundary
 

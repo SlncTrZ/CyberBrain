@@ -1,6 +1,6 @@
 # CyberBrain Tool Guide
 
-> Contract guide updated: 2026-10-02
+> Contract guide updated: 2026-12-03
 
 CyberBrain exposes an authenticated MCP Streamable HTTP provider at `/mcp`.
 
@@ -106,7 +106,7 @@ Read-only. Returns the running provider contract, software version metadata, con
 Canonical `knowledge_search` and `memory_search` use compact-first retrieval so broad recall does not automatically return large stored payloads.
 
 - `view=compact` is the default.
-- When a stored `summary` exists, compact recall returns it as `recall_text` with `recall_text_source=summary`.
+- When a stored `summary` exists, compact recall returns it as `recall_text` with `recall_text_source=summary`, truncated to at most 1,200 characters.
 - Without a summary, compact recall returns a bounded content excerpt of at most 1,200 characters with `recall_text_source=content_excerpt`.
 - Compact rows report the original `content_chars` and `content_omitted=true`; the full stored `content` and `summary` fields are omitted from that response.
 - `view=full` preserves the complete canonical search row for focused follow-up when detail is actually needed.
@@ -123,7 +123,7 @@ Preferred focused-recall pattern is `*_search` in compact mode → select one re
 - `conversation_save` maps legacy conversation writes into canonical episodic storage.
 - `conversation_recall` maps legacy conversation recall into canonical episodic search.
 
-These aliases may be retired after dependent clients have migrated to canonical CyberBrain tools. New integrations should use the canonical tools above. Compatibility recall aliases retain their legacy full-payload behavior; compact-first projection applies only to canonical `knowledge_search` and `memory_search`.
+These aliases may be retired after dependent clients have migrated to canonical CyberBrain tools. New integrations should use the canonical tools above. Compatibility recall aliases share the same compact-first projection as the canonical tools; only their input shapes stay legacy.
 
 ### Prediction learning
 
@@ -312,6 +312,7 @@ A missing or out-of-scope exact fetch uses this shape:
 | Concurrent Knowledge/relation edit | `conflict` | Reload the active source version and re-evaluate before submitting again. |
 | Disabled feature, missing service or denied bound authority | `configuration_error` | Check deployment flags and granted operations; a caller payload cannot grant access. |
 | Secret-bearing content | `sensitive_data` | Remove sensitive content; never bypass scanning or persist credentials. |
+| Runtime request, write, recall or background budget exhausted | `rate_limited`, `retryable=true` | Back off until the quota window resets and retry the same request; the configuration is valid, so do not reconfigure or reinterpret it as a schema error. |
 | Storage, embedding or provider outage | `unavailable`, `retryable=true` | Use bounded retry; for writes, check whether persistence occurred before resubmitting. |
 | Unexpected provider failure | `internal_error` | Preserve a safe error summary for investigation; do not treat it as an empty match. |
 | Gateway cannot reach provider | Gateway `provider_unavailable` | A bounded read-only retry may recover; repeated failures require connection/health investigation. |

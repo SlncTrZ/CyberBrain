@@ -72,6 +72,9 @@ status
 verification
 origin
 negative_knowledge
+wing            # legacy alias: rewrites domain to the wing value
+context_session_id
+task_id
 view = compact | full
 limit
 ```
@@ -108,6 +111,8 @@ entity_name
 
 Optional metadata follows `KNOWLEDGE_SCHEMA.md`.
 
+The legacy shape `content` + `wing` + `topic` is still accepted as a compatibility alias: the server maps `wing` to `domain` and synthesizes the missing `entity_type` / `entity_name`. It is one compatibility path over the same canonical service, not a second write API.
+
 Returns one explicit Knowledge Evolution outcome:
 
 ```text
@@ -139,8 +144,6 @@ role
 agent
 project
 topic
-event_time_from
-event_time_to
 dream_status
 view = compact | full
 limit
