@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 from threading import RLock
 
@@ -39,7 +40,12 @@ class WorkingMemoryService:
         self.selector = selector or WorkingMemorySelector(self.policy)
         self.metrics = metrics or MetricsRegistry()
         self._lock = RLock()
-        self._snapshots: dict[tuple[str, str, str], WorkingMemorySnapshot] = {}
+        # Bounded transient state: snapshots live in an LRU capped by the
+        # policy's active-item ceiling. A dropped snapshot is re-derivable by
+        # the next activation for that exact identity, so eviction bounds
+        # memory without changing retrieval correctness.
+        self._max_retained_snapshots = max(self.policy.max_items, 1)
+        self._snapshots: OrderedDict[tuple[str, str, str], WorkingMemorySnapshot] = OrderedDict()
 
     def activate(
         self,
@@ -51,6 +57,10 @@ class WorkingMemoryService:
         instant = _utc(now)
         items, report = self.selector.select(identity, candidates)
         with self._lock:
+            # Deterministic foreground expiry, no background thread: the
+            # activation instant is the observation point for the TTL of
+            # every other working set held by this service.
+            self._purge_expired_unlocked(instant)
             previous = self._active_snapshot_unlocked(identity, instant)
             revision = 1 if previous is None else previous.revision + 1
             created_at = instant if previous is None else previous.created_at
@@ -65,6 +75,8 @@ class WorkingMemoryService:
                 selection=report,
             )
             self._snapshots[identity.key] = snapshot
+            self._snapshots.move_to_end(identity.key)
+            self._evict_overflow_unlocked()
         self.metrics.increment("working_memory_activations_total")
         self.metrics.increment("working_memory_selected_items_total", len(items))
         self.metrics.observe("working_memory_selected_tokens", snapshot.estimated_tokens)
@@ -143,14 +155,28 @@ class WorkingMemoryService:
     def purge_expired(self, *, now: datetime) -> int:
         instant = _utc(now)
         with self._lock:
-            expired = [
-                key for key, snapshot in self._snapshots.items() if snapshot.expires_at <= instant
-            ]
-            for key in expired:
-                self._snapshots.pop(key, None)
+            return self._purge_expired_unlocked(instant)
+
+    def _purge_expired_unlocked(self, now: datetime) -> int:
+        expired = [
+            key for key, snapshot in self._snapshots.items() if snapshot.expires_at <= now
+        ]
+        for key in expired:
+            self._snapshots.pop(key, None)
         if expired:
             self.metrics.increment("working_memory_expired_total", len(expired))
         return len(expired)
+
+    def _evict_overflow_unlocked(self) -> None:
+        overflow = len(self._snapshots) - self._max_retained_snapshots
+        if overflow <= 0:
+            return
+        # Least-recently-used entries go first. The snapshot created by the
+        # activation that triggered this eviction is the newest entry and is
+        # never selected here.
+        for key in list(self._snapshots)[:overflow]:
+            self._snapshots.pop(key, None)
+        self.metrics.increment("working_memory_evicted_total", overflow)
 
     def _active_snapshot_unlocked(
         self,
@@ -164,4 +190,5 @@ class WorkingMemoryService:
             self._snapshots.pop(identity.key, None)
             self.metrics.increment("working_memory_expired_total")
             return None
+        self._snapshots.move_to_end(identity.key)
         return snapshot

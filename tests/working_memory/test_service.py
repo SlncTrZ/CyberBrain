@@ -99,6 +99,43 @@ def test_purge_expired_removes_only_expired_working_sets() -> None:
     assert service.get(fresh, now=NOW + timedelta(seconds=61)) is not None
 
 
+def test_activation_expires_stale_snapshots_deterministically() -> None:
+    service = WorkingMemoryService(WorkingMemoryPolicy(ttl_seconds=60, max_items=64))
+    stale = _identity(task="stale")
+    service.activate(stale, [_candidate("goal", identity=stale)], now=NOW)
+
+    fresh = _identity(task="fresh")
+    service.activate(
+        fresh,
+        [_candidate("goal", identity=fresh)],
+        now=NOW + timedelta(seconds=61),
+    )
+
+    # Activation is the foreground expiry point: no background thread and no
+    # external caller is required for the TTL to compact process state.
+    assert stale.key not in service._snapshots
+    assert len(service._snapshots) == 1
+
+
+def test_retained_snapshots_stay_bounded_across_distinct_tasks() -> None:
+    policy = WorkingMemoryPolicy(ttl_seconds=60)
+    service = WorkingMemoryService(policy)
+    identities = [_identity(task=f"query-{index}") for index in range(40)]
+
+    for index, identity in enumerate(identities):
+        service.activate(
+            identity,
+            [_candidate("goal", identity=identity)],
+            now=NOW + timedelta(seconds=index),
+        )
+
+    assert len(service._snapshots) == policy.max_items
+    newest = identities[-1]
+    assert service.get(newest, now=NOW + timedelta(seconds=39)) is not None
+    oldest = identities[0]
+    assert service.get(oldest, now=NOW + timedelta(seconds=39)) is None
+
+
 def test_emission_ledger_suppresses_unchanged_reinjection() -> None:
     service = WorkingMemoryService()
     identity = _identity()
