@@ -45,6 +45,13 @@ _SELF_MODEL_DOMAIN = "cognition"
 _SELF_MODEL_TOPIC = "agent_self_model"
 _SELF_MODEL_ENTITY_TYPE = "self_model_hypothesis"
 
+# Exact-entity lookup bounds. The lookup filters on the exact entity name, so
+# a page normally contains the single matching row; paging only exists for
+# repositories that do not push payload filters down. The scan cap keeps a
+# pathological partition from turning persistence into unbounded work.
+_SELF_MODEL_ENTITY_PAGE_SIZE = 256
+_SELF_MODEL_ENTITY_SCAN_LIMIT = 4096
+
 
 class SelfModelService:
     """Complete M6 source pipeline; runtime authority remains explicit and bounded."""
@@ -158,14 +165,7 @@ class SelfModelPersistence:
         confidence: float,
         extension: dict[str, Any],
     ) -> bool:
-        existing = next(
-            (
-                row
-                for row in self.load_active(agent_id=agent_id, limit=100)
-                if str(row.get("entity_name") or "") == entity_name
-            ),
-            None,
-        )
+        existing = self._find_active_entity(agent_id=agent_id, entity_name=entity_name)
         if existing is None:
             return False
         current_extension = (existing.get("extensions") or {}).get("self_model") or {}
@@ -190,6 +190,68 @@ class SelfModelPersistence:
         except (TypeError, ValueError):
             return True
         return abs(current_confidence - confidence) > 1e-12
+
+    def _find_active_entity(self, *, agent_id: str, entity_name: str) -> dict[str, Any] | None:
+        """Locate one active hypothesis by exact entity name inside the agent partition.
+
+        The previous implementation filtered a fixed 100-row window in Python,
+        so an entity beyond that window was never seen and its metadata
+        revision (support ids, sample counts, confidence, reason codes) was
+        silently dropped. The lookup now asks for the exact entity name and
+        pages the scroll until the entity is found or the partition is
+        exhausted, with a bounded scan cap.
+        """
+        query_filter = self._active_entity_filter(agent_id=agent_id, entity_name=entity_name)
+        page_reader = getattr(self._repository, "scroll_page", None)
+        paginate = callable(page_reader)
+        scanned = 0
+        offset: Any = None
+        while scanned < _SELF_MODEL_ENTITY_SCAN_LIMIT:
+            page_limit = min(
+                _SELF_MODEL_ENTITY_PAGE_SIZE,
+                _SELF_MODEL_ENTITY_SCAN_LIMIT - scanned,
+            )
+            if paginate:
+                points, offset = page_reader(
+                    self._collection,
+                    qdrant_filter=query_filter,
+                    limit=page_limit,
+                    offset=offset,
+                )
+            else:
+                # A repository without physical paging: re-read a bounded
+                # growing window and inspect only the unseen tail.
+                points = self._repository.scroll(
+                    self._collection,
+                    qdrant_filter=query_filter,
+                    limit=scanned + page_limit,
+                )
+                if len(points) <= scanned:
+                    return None
+                points = points[scanned:]
+            for point in points:
+                payload = dict(point.get("payload") or {})
+                if str(payload.get("entity_name") or "") == entity_name:
+                    return {"id": str(point["id"]), **payload}
+            scanned += len(points)
+            if not points or (paginate and offset is None):
+                return None
+        return None
+
+    def _active_entity_filter(self, *, agent_id: str, entity_name: str) -> dict[str, Any]:
+        plan = enforce_operation(TenancyOperation.KNOWLEDGE_GET, {"agent": agent_id})
+        return {
+            "must": [
+                {
+                    "key": "record_class",
+                    "match": {"value": KnowledgeRecordClass.SELF_MODEL_HYPOTHESIS.value},
+                },
+                {"key": "status", "match": {"value": KnowledgeStatus.ACTIVE.value}},
+                {"key": "agent", "match": {"value": agent_id}},
+                {"key": "entity_name", "match": {"value": entity_name}},
+                *scope_conditions(plan),
+            ]
+        }
 
     def load_active(self, *, agent_id: str, limit: int = 100) -> tuple[dict[str, Any], ...]:
         plan = enforce_operation(TenancyOperation.KNOWLEDGE_GET, {"agent": agent_id})

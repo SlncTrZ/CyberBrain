@@ -144,6 +144,47 @@ class FakeRepository:
         return []
 
 
+class FilteringFakeRepository:
+    """Payload-filter scroll mirroring the Qdrant contract used by persistence."""
+
+    def __init__(self, payloads: list[dict]) -> None:
+        self.payloads = payloads
+
+    def scroll(
+        self,
+        collection: str,
+        *,
+        qdrant_filter: dict | None = None,
+        limit: int = 100,
+    ) -> list[dict]:
+        del collection
+        conditions = (qdrant_filter or {}).get("must", [])
+
+        def matches(payload: dict) -> bool:
+            return all(
+                payload.get(str(condition["key"])) == condition["match"]["value"]
+                for condition in conditions
+            )
+
+        return [
+            {"id": str(payload["id"]), "payload": payload}
+            for payload in self.payloads
+            if matches(payload)
+        ][:limit]
+
+
+def _active_hypothesis_row(index: int, *, agent_id: str, entity_name: str | None = None) -> dict:
+    return {
+        "id": str(uuid4()),
+        "record_class": KnowledgeRecordClass.SELF_MODEL_HYPOTHESIS.value,
+        "status": "active",
+        "agent": agent_id,
+        "entity_name": entity_name or f"{agent_id}:other-{index}",
+        "confidence": 0.5,
+        "extensions": {"self_model": {"hypothesis_id": f"other-{index}"}},
+    }
+
+
 def test_only_reviewed_hypothesis_can_persist_or_enter_working_memory() -> None:
     samples = fixture_samples()
     hypothesis = SelfModelHypothesisEngine().generate(
@@ -204,3 +245,48 @@ def test_strategy_hypothesis_requires_multi_session_support() -> None:
         generated_at=NOW,
     )
     assert not any("single-session-only" in item.claim for item in hypotheses)
+
+
+def test_metadata_revision_applies_to_entity_outside_first_hundred_active_rows() -> None:
+    samples = fixture_samples()
+    hypothesis = SelfModelHypothesisEngine().generate(
+        readiness=ready(samples),
+        samples=samples,
+        generated_at=NOW,
+    )[0]
+    target_entity = f"{hypothesis.agent_id}:{hypothesis.hypothesis_id}"
+    payloads = [
+        _active_hypothesis_row(index, agent_id=hypothesis.agent_id) for index in range(120)
+    ]
+    payloads.append(
+        _active_hypothesis_row(0, agent_id=hypothesis.agent_id, entity_name=target_entity)
+        | {"confidence": hypothesis.confidence, "extensions": {"self_model": {}}}
+    )
+    repository = FilteringFakeRepository(payloads)
+    window_persistence = SelfModelPersistence(
+        evolution=FakeEvolution(),  # type: ignore[arg-type]
+        repository=repository,  # type: ignore[arg-type]
+        collection="knowledge",
+    )
+
+    # Premise of the regression: the fixed 100-row window cannot see the
+    # entity that sits beyond it, so the stale metadata looked unchanged.
+    window = window_persistence.load_active(agent_id=hypothesis.agent_id, limit=100)
+    assert all(row["entity_name"] != target_entity for row in window)
+
+    evolution = FakeEvolution()
+    persistence = SelfModelPersistence(
+        evolution=evolution,  # type: ignore[arg-type]
+        repository=repository,  # type: ignore[arg-type]
+        collection="knowledge",
+    )
+    accepted = hypothesis.reviewed(status=SelfModelReviewStatus.ACCEPTED, reviewed_at=NOW)
+    persistence.persist(accepted)
+
+    call = evolution.calls[-1]
+    assert call["force_evolution"] is True
+    self_model = call["extensions"]["self_model"]
+    assert self_model["support_evidence_ids"] == list(hypothesis.support_evidence_ids)
+    assert self_model["sample_count"] == hypothesis.sample_count
+    assert self_model["reason_codes"] == list(hypothesis.reason_codes)
+    assert call["confidence"] == hypothesis.confidence
