@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from threading import Lock
 
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken
@@ -39,6 +41,12 @@ class StreamableHTTPASGIApp:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         await self._session_manager.handle_request(scope, receive, send)
+
+
+# `/ready` is unauthenticated and hits an embedding backend plus storage
+# scrolls. The cache bounds that cost to one probe per interval regardless of
+# how often an orchestration healthcheck polls it.
+READINESS_CACHE_TTL_SECONDS = 5.0
 
 
 def _header_value(scope: Scope, name: bytes) -> str | None:
@@ -211,6 +219,26 @@ def create_app(
     async def health(_request):  # noqa: ANN001, ANN202
         return JSONResponse({"status": "ok", "provider": "cyberbrain"})
 
+    probe_lock = Lock()
+    probe_checked_at = 0.0
+    probe_ok = False
+
+    def _probe_is_ready() -> bool:
+        nonlocal probe_checked_at, probe_ok
+        # The lock is held across the probe on purpose: concurrent readiness
+        # hits collapse into one backend call instead of a stampede.
+        with probe_lock:
+            now = time.monotonic()
+            if now - probe_checked_at >= READINESS_CACHE_TTL_SECONDS:
+                try:
+                    readiness_probe()
+                except Exception:
+                    probe_ok = False
+                else:
+                    probe_ok = True
+                probe_checked_at = now
+            return probe_ok
+
     async def ready(_request):  # noqa: ANN001, ANN202
         if readiness_probe is None:
             # No probe means readiness was never verified: report it instead
@@ -220,9 +248,7 @@ def create_app(
                 {"status": "no_probe", "provider": "cyberbrain"},
                 status_code=503,
             )
-        try:
-            readiness_probe()
-        except Exception:
+        if not _probe_is_ready():
             return JSONResponse(
                 {"status": "unavailable", "provider": "cyberbrain"},
                 status_code=503,

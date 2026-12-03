@@ -8,6 +8,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
+import cyberbrain.api.http as http_module
 from cyberbrain.api.http import RequireAuthMiddleware, create_app
 from cyberbrain.core.errors import ConfigurationError
 from cyberbrain.core.metrics import MetricsRegistry
@@ -68,6 +69,58 @@ def test_ready_reports_ok_when_dependencies_are_available() -> None:
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "provider": "cyberbrain"}
+    assert called == [True]
+
+
+def test_ready_caches_the_probe_result_between_immediate_calls() -> None:
+    called = []
+
+    def probe() -> None:
+        called.append(True)
+
+    app = create_app(make_settings(), readiness_probe=probe)
+    with TestClient(app) as client:
+        first = client.get("/ready")
+        second = client.get("/ready")
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    # One embedding call plus storage scrolls per TTL window, not per hit.
+    assert called == [True]
+
+
+def test_ready_reevaluates_once_the_cache_ttl_expires(monkeypatch) -> None:
+    monkeypatch.setattr(http_module, "READINESS_CACHE_TTL_SECONDS", 0)
+    called = []
+
+    def probe() -> None:
+        called.append(True)
+
+    app = create_app(make_settings(), readiness_probe=probe)
+    with TestClient(app) as client:
+        client.get("/ready")
+        client.get("/ready")
+
+    assert called == [True, True]
+
+
+def test_cached_failed_probe_still_reports_not_ready() -> None:
+    called = []
+
+    def broken_probe() -> None:
+        called.append(True)
+        raise RuntimeError("secret backend detail")
+
+    app = create_app(make_settings(), readiness_probe=broken_probe)
+    with TestClient(app) as client:
+        first = client.get("/ready")
+        second = client.get("/ready")
+
+    assert first.status_code == 503
+    assert second.status_code == 503
+    assert first.json() == {"status": "unavailable", "provider": "cyberbrain"}
+    assert second.json() == {"status": "unavailable", "provider": "cyberbrain"}
+    assert "secret backend detail" not in first.text
     assert called == [True]
 
 
