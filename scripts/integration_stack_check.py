@@ -11,7 +11,22 @@ import httpx
 from cyberbrain.dreaming.adapters.mcp_transport import MCPStreamableHTTPInvoker
 
 BASE_URL = os.environ.get("CYBERBRAIN_IT_URL", "http://127.0.0.1:18767")
-TOKEN = os.environ.get("CYBERBRAIN_IT_TOKEN", "integration-mcp-token")
+TOKEN_ENV_NAMES = ("CYBERBRAIN_IT_TOKEN", "CYBERBRAIN_MCP_AUTH_TOKEN")
+
+
+def _resolve_token() -> str:
+    """Return the bearer token; never fall back to a hardcoded literal."""
+    for name in TOKEN_ENV_NAMES:
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            return value
+    raise SystemExit(
+        "missing auth token: export CYBERBRAIN_IT_TOKEN "
+        "(or CYBERBRAIN_MCP_AUTH_TOKEN) with the stack's bearer token"
+    )
+
+
+TOKEN = _resolve_token()
 
 
 def call(inv, tool, args):

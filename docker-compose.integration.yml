@@ -1,9 +1,9 @@
 services:
   qdrant:
-    image: qdrant/qdrant:v1.19.0
+    image: qdrant/qdrant:v1.20.1
     restart: "no"
     environment:
-      QDRANT__SERVICE__API_KEY: ${QDRANT__SERVICE__API_KEY}
+      QDRANT__SERVICE__API_KEY: ${QDRANT__SERVICE__API_KEY:-${CYBERBRAIN_QDRANT_API_KEY:-}}
     volumes:
       - qdrant-it-data:/qdrant/storage
 
@@ -37,7 +37,7 @@ services:
       CYBERBRAIN_HOST: 0.0.0.0
       CYBERBRAIN_PORT: 8767
       CYBERBRAIN_QDRANT_URL: http://qdrant:6333
-      CYBERBRAIN_QDRANT_API_KEY: ${CYBERBRAIN_QDRANT_API_KEY}
+      CYBERBRAIN_QDRANT_API_KEY: ${QDRANT__SERVICE__API_KEY:-${CYBERBRAIN_QDRANT_API_KEY:-}}
       CYBERBRAIN_KNOWLEDGE_COLLECTION: cyberbrain_knowledge
       CYBERBRAIN_EPISODIC_COLLECTION: cyberbrain_episodic
       CYBERBRAIN_EMBEDDING_URL: http://embedding:11434
@@ -84,13 +84,16 @@ services:
       retries: 3
     environment:
       CYBERBRAIN_QDRANT_URL: http://qdrant:6333
-      CYBERBRAIN_QDRANT_API_KEY: ${CYBERBRAIN_QDRANT_API_KEY}
+      CYBERBRAIN_QDRANT_API_KEY: ${QDRANT__SERVICE__API_KEY:-${CYBERBRAIN_QDRANT_API_KEY:-}}
       CYBERBRAIN_KNOWLEDGE_COLLECTION: cyberbrain_knowledge
       CYBERBRAIN_EPISODIC_COLLECTION: cyberbrain_episodic
       CYBERBRAIN_EMBEDDING_URL: http://embedding:11434
       CYBERBRAIN_EMBEDDING_MODEL: nomic-embed-text
       CYBERBRAIN_EMBEDDING_DIMENSION: 768
       CYBERBRAIN_EMBEDDING_VERSION: nomic-embed-text@v1
+      # dream-worker serves no HTTP: it must stay on loopback so the
+      # auth-disabled mode below passes Settings.validate_runtime().
+      CYBERBRAIN_HOST: "127.0.0.1"
       CYBERBRAIN_REQUIRE_AUTH: "false"
       CYBERBRAIN_KNOWLEDGE_EVOLUTION_LOCK_FILE: /data/knowledge_evolution.lock
       CYBERBRAIN_DREAM_QUEUE_DB: /data/dream_queue.sqlite

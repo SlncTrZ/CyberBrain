@@ -14,7 +14,7 @@ services:
       CYBERBRAIN_HOST: 0.0.0.0
       CYBERBRAIN_PORT: 8767
       CYBERBRAIN_QDRANT_URL: http://qdrant:6333
-      CYBERBRAIN_QDRANT_API_KEY: ${CYBERBRAIN_QDRANT_API_KEY:-}
+      CYBERBRAIN_QDRANT_API_KEY: ${QDRANT__SERVICE__API_KEY:-${CYBERBRAIN_QDRANT_API_KEY:-}}
       CYBERBRAIN_KNOWLEDGE_COLLECTION: cyberbrain_knowledge
       CYBERBRAIN_EPISODIC_COLLECTION: cyberbrain_episodic
       CYBERBRAIN_EMBEDDING_URL: http://embedding:11434
@@ -85,7 +85,7 @@ services:
       retries: 3
     environment:
       CYBERBRAIN_QDRANT_URL: http://qdrant:6333
-      CYBERBRAIN_QDRANT_API_KEY: ${CYBERBRAIN_QDRANT_API_KEY:-}
+      CYBERBRAIN_QDRANT_API_KEY: ${QDRANT__SERVICE__API_KEY:-${CYBERBRAIN_QDRANT_API_KEY:-}}
       CYBERBRAIN_KNOWLEDGE_COLLECTION: cyberbrain_knowledge
       CYBERBRAIN_EPISODIC_COLLECTION: cyberbrain_episodic
       CYBERBRAIN_EMBEDDING_URL: http://embedding:11434
@@ -135,7 +135,7 @@ services:
       retries: 3
     environment:
       CYBERBRAIN_QDRANT_URL: http://qdrant:6333
-      CYBERBRAIN_QDRANT_API_KEY: ${CYBERBRAIN_QDRANT_API_KEY:-}
+      CYBERBRAIN_QDRANT_API_KEY: ${QDRANT__SERVICE__API_KEY:-${CYBERBRAIN_QDRANT_API_KEY:-}}
       CYBERBRAIN_EPISODIC_COLLECTION: cyberbrain_episodic
       CYBERBRAIN_DREAM_QUEUE_DB: /data/dream_queue.sqlite
       CYBERBRAIN_DEPLOYMENT_MODE: ${CYBERBRAIN_DEPLOYMENT_MODE:-single_owner}
@@ -182,7 +182,10 @@ services:
     volumes:
       - qdrant-data:/qdrant/storage
     environment:
-      QDRANT__SERVICE__API_KEY: ${CYBERBRAIN_QDRANT_API_KEY:-}
+      # Single source of truth for the Qdrant credential: the same value is
+      # handed to Qdrant (consumer of this name) and to every CyberBrain
+      # client as CYBERBRAIN_QDRANT_API_KEY, so the two can never diverge.
+      QDRANT__SERVICE__API_KEY: ${QDRANT__SERVICE__API_KEY:-${CYBERBRAIN_QDRANT_API_KEY:-}}
 
   embedding:
     image: ollama/ollama:0.32.6

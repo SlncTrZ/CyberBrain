@@ -177,7 +177,7 @@ export CYBERBRAIN_CANARY_NETWORK='<reviewed-external-network>'
 export CYBERBRAIN_CANARY_QDRANT_URL='<reviewed-qdrant-url>'
 export CYBERBRAIN_CANARY_EMBEDDING_URL='<reviewed-embedding-url>'
 export CYBERBRAIN_MCP_AUTH_TOKEN='...'
-export CYBERBRAIN_QDRANT_API_KEY='...'
+export QDRANT__SERVICE__API_KEY='...'          # CyberBrain derives its client key from this
 docker compose -f config/docker-compose.v2-canary.example.yml config >/dev/null
 docker compose -f config/docker-compose.v2-canary.example.yml up -d cyberbrain-canary
 ```
