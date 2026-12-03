@@ -86,7 +86,7 @@ class CognitiveRuntimePath:
         self_model_persistence: SelfModelPersistence,
         memory_lifecycle: MemoryLifecycleService,
         enabled: bool = True,
-        m6_auto_accept: bool = True,
+        m6_auto_accept: bool = False,
         m7_actuation: bool = True,
         prefetch_multiplier: int = 3,
         concept_evidence_limit: int = 256,

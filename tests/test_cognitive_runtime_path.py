@@ -61,7 +61,10 @@ class FakeEvolution:
 
 
 def _path(
-    repository: FakeRepository, evolution: FakeEvolution | None = None
+    repository: FakeRepository,
+    evolution: FakeEvolution | None = None,
+    *,
+    m6_auto_accept: bool | None = None,
 ) -> CognitiveRuntimePath:
     evolution = evolution or FakeEvolution()
     self_model = SelfModelService()
@@ -71,6 +74,7 @@ def _path(
         collection="knowledge",
     )
     lifecycle = MemoryLifecycleService(repository=repository)  # type: ignore[arg-type]
+    options = {} if m6_auto_accept is None else {"m6_auto_accept": m6_auto_accept}
     return CognitiveRuntimePath(
         repository=repository,  # type: ignore[arg-type]
         knowledge_collection="knowledge",
@@ -79,6 +83,7 @@ def _path(
         self_model=self_model,
         self_model_persistence=persistence,
         memory_lifecycle=lifecycle,
+        **options,
     )
 
 
@@ -379,7 +384,7 @@ def test_m6_active_run_auto_accepts_and_persists_when_readiness_is_met() -> None
     for index in range(21):
         repository.points.extend(_prediction_pair(index))
     evolution = FakeEvolution()
-    path = _path(repository, evolution)
+    path = _path(repository, evolution, m6_auto_accept=True)
 
     result = path.run_self_model(trusted_identity=_trusted_identity(), generated_at=NOW)
 
@@ -389,3 +394,22 @@ def test_m6_active_run_auto_accepts_and_persists_when_readiness_is_met() -> None
     assert evolution.calls
     assert all(call["ordinary_recall"] is False for call in evolution.calls)
     assert all(call["record_class"].value == "self_model_hypothesis" for call in evolution.calls)
+
+
+def test_default_constructed_path_does_not_auto_accept_self_model_hypotheses() -> None:
+    repository = FakeRepository()
+    for index in range(21):
+        repository.points.extend(_prediction_pair(index))
+    evolution = FakeEvolution()
+    # No explicit flag: the deployed policy is human review, so the safe
+    # default must not persist accepted hypotheses on its own.
+    path = _path(repository, evolution)
+
+    assert path.m6_auto_accept is False
+
+    result = path.run_self_model(trusted_identity=_trusted_identity(), generated_at=NOW)
+
+    assert result["status"] == "ready_read_only"
+    assert result["generated"] > 0
+    assert result["persisted"] == 0
+    assert evolution.calls == []
