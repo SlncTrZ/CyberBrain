@@ -420,3 +420,12 @@ runtime state, and never treat it as the source of truth for the host configurat
 - Host compose (backup `docker-compose.yml.bak-20261203-2135-0.4.4`): image pins 0.4.3 -> 0.4.4 (lines 99, 148, 180, 217, 251). `docker compose config -q` OK; all 5 services recreated, healthy, `/health` 200, `/ready` 200.
 - Verification: full suite 986 passed, 1 skipped on Linux (deployment venv), ruff clean. Post-deploy MCP probe: `memory_search` and `knowledge_search` return rows.
 - Rollback: image `cyberbrain:0.4.3` and the compose backup remain on host; reverting is a pin change plus `docker compose up -d`.
+
+## 2026-12-03 - v0.4.5 deploy (operations + audit-trail batch)
+
+- Release: `_version.py` 0.4.4 -> 0.4.5, commit `58f3e69`, annotated tag `v0.4.5`; GitHub Release created with wheel, sdist and SHA256SUMS. CI green on main and on the tag.
+- Fixes: compose template ships M6 auto-accept off with a guard test against fail-closed Settings defaults (`f0d9e0d`); scheduler knobs are typed Settings fields with bounds and HH:MM validation before the wait loop (`8e241d1`); Dream review provenance is bound to the authenticated caller, mismatched labels are rejected before any audit write (`4eb0cf1`).
+- Image: `cyberbrain:0.4.5`, Id `sha256:6091c56cc0d5229d028d8ad618496c9c70bf27fe64012da5eaa548fb388aa8b6`, built 2026-12-03 22:42 +07 from the pushed commit; container self-reports 0.4.5. Single image runs all 5 services.
+- Host compose (backup `docker-compose.yml.bak-20261203-2242-0.4.5`): image pins 0.4.4 -> 0.4.5 (lines 99, 148, 180, 217, 251). `docker compose config -q` OK; all 5 services recreated, healthy, `/health` 200, `/ready` 200; scheduler logs `dream_scheduler_wait` with `schedule_utc 23:50` read through Settings.
+- Verification: full suite 1013 passed, 1 skipped on Linux (deployment venv), ruff clean. Post-deploy MCP probe: `memory_search` and `knowledge_search` return rows.
+- Rollback: image `cyberbrain:0.4.4` and the compose backup remain on host; reverting is a pin change plus `docker compose up -d`.
