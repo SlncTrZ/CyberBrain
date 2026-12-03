@@ -13,7 +13,13 @@ from cyberbrain.lifecycle import MemoryLifecycleService
 from cyberbrain.salience import SalienceScopeError
 from cyberbrain.schemas.models import EpisodeRecord, IdentityTrust
 from cyberbrain.self_model import SelfModelPersistence, SelfModelService
-from cyberbrain.tenancy import IdentityScope, TrustedIdentityEvidence
+from cyberbrain.tenancy import (
+    IdentityScope,
+    OperationClass,
+    TrustedIdentityEvidence,
+    authority_for_authenticated_scope,
+    bind_authority,
+)
 
 NOW = datetime(2026, 9, 9, 4, 0, tzinfo=UTC)
 
@@ -137,15 +143,18 @@ def test_recall_scope_check_fires_on_cross_scope_rows_in_scoped_call() -> None:
     rows[0]["agent"] = "agent-a"
     rows[1]["agent"] = "agent-b"
     path = _path(repository)
-    with pytest.raises(SalienceScopeError, match="share one authorized scope"):
-        path.process_recall(
-            rows,
-            query="adapter design architecture",
-            kind="knowledge",
-            requested_limit=2,
-            trusted_identity=_trusted_identity(),
-            now=NOW,
-        )
+    # The authorization boundary is the caller's grant, not the trusted
+    # identity: agent_ready binds exactly one agent.
+    with bind_authority(_agent_ready_authority(agent="agent-a")):
+        with pytest.raises(SalienceScopeError, match="share one authorized scope"):
+            path.process_recall(
+                rows,
+                query="adapter design architecture",
+                kind="knowledge",
+                requested_limit=2,
+                trusted_identity=_trusted_identity(),
+                now=NOW,
+            )
 
 
 def test_recall_scope_check_passes_when_scoped_rows_share_enforced_dimension() -> None:
@@ -162,15 +171,73 @@ def test_recall_scope_check_passes_when_scoped_rows_share_enforced_dimension() -
             key: value for key, value in row.items() if key not in {"id", "score"}
         }
     path = _path(repository)
+    with bind_authority(_agent_ready_authority(agent="agent-a")):
+        result = path.process_recall(
+            rows,
+            query="adapter design architecture",
+            kind="knowledge",
+            requested_limit=2,
+            trusted_identity=_trusted_identity(),
+            now=NOW,
+        )
+    assert len(result) == 2
+
+
+def test_recall_scope_check_accepts_multi_value_grant() -> None:
+    """A grant authorizing several project values must not demand one value."""
+    repository = FakeRepository()
+    rows = _knowledge_rows(count=2)
+    rows[0]["agent"] = "agent-a"
+    rows[0]["project"] = "alpha"
+    rows[1]["agent"] = "agent-a"
+    rows[1]["project"] = "beta"
+    path = _path(repository)
+    with bind_authority(_agent_ready_authority(agent="agent-a", project=("alpha", "beta"))):
+        result = path.process_recall(
+            rows,
+            query="adapter design architecture",
+            kind="knowledge",
+            requested_limit=2,
+            trusted_identity=_trusted_identity(),
+            now=NOW,
+        )
+    assert len(result) == 2
+
+    rows[1]["project"] = "gamma"
+    with bind_authority(_agent_ready_authority(agent="agent-a", project=("alpha", "beta"))):
+        with pytest.raises(SalienceScopeError, match="outside"):
+            path.process_recall(
+                rows,
+                query="adapter design architecture",
+                kind="knowledge",
+                requested_limit=2,
+                trusted_identity=_trusted_identity(),
+                now=NOW,
+            )
+
+
+def test_recall_with_trusted_identity_but_no_grant_ignores_attribution_labels() -> None:
+    """Shipped single-owner config: authority scope empty, identity names an agent.
+
+    Predictions stamp ``agent`` while ordinary stores leave it unset, so a
+    recall result legitimately mixes labels. Enforcing identity-only
+    dimensions here rejected every such recall (production memory_search).
+    """
+    repository = FakeRepository()
+    rows = _knowledge_rows(count=3)
+    rows[0]["agent"] = "coding-agents"
+    rows[1]["agent"] = None
+    rows[2]["project"] = "alpha"
+    path = _path(repository)
     result = path.process_recall(
         rows,
         query="adapter design architecture",
         kind="knowledge",
-        requested_limit=2,
+        requested_limit=3,
         trusted_identity=_trusted_identity(),
         now=NOW,
     )
-    assert len(result) == 2
+    assert len(result) == 3
 
 
 def test_recall_ignores_stored_labels_in_single_owner_call() -> None:
@@ -232,6 +299,16 @@ def test_exact_recall_reactivates_suppressed_normal_record_but_not_self_model_cl
     private = {"id": str(hypothesis_id), **repository.payloads[str(hypothesis_id)]}
     untouched = path.process_exact_recall(private, kind="knowledge", now=NOW)
     assert untouched["ordinary_recall"] is False
+
+
+def _agent_ready_authority(
+    *, agent: str = "agent-a", project: tuple[str, ...] = ()
+):  # noqa: ANN201
+    return authority_for_authenticated_scope(
+        "agent_ready",
+        scope=IdentityScope.from_values(agent=agent, project=project or None),
+        operations={OperationClass.READ},
+    )
 
 
 def _trusted_identity() -> TrustedIdentityEvidence:

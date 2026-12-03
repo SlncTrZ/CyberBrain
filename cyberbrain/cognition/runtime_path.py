@@ -20,7 +20,12 @@ from cyberbrain.concepts import (
 )
 from cyberbrain.core.metrics import MetricsRegistry
 from cyberbrain.lifecycle import LifecycleDecisionKind, MemoryLifecycleService
-from cyberbrain.salience import SalienceAdvisor, SalienceCandidate, SalienceInput
+from cyberbrain.salience import (
+    SalienceAdvisor,
+    SalienceCandidate,
+    SalienceInput,
+    SalienceScopeError,
+)
 from cyberbrain.schemas.models import KnowledgeRecordClass, LifecycleState
 from cyberbrain.self_model import (
     SelfModelPersistence,
@@ -131,7 +136,7 @@ class CognitiveRuntimePath:
             return rows[:requested_limit]
         instant = (now or datetime.now(UTC)).astimezone(UTC)
         scope_marker = self._scope_marker(trusted_identity, project=project)
-        enforced_dimensions = self._enforced_scope_dimensions(trusted_identity)
+        enforced_dimensions = self._enforced_scope_dimensions()
         identity = WorkingMemoryIdentity(
             scope_marker=scope_marker,
             session_id=self._session_id(trusted_identity, explicit=session_id),
@@ -148,20 +153,14 @@ class CognitiveRuntimePath:
             if not row_id:
                 continue
             candidate_id = f"{kind}:{row_id}"
+            self._validate_row_scope(row, enforced_dimensions, candidate_id=candidate_id)
             signals = self._salience_input(
                 row,
                 now=instant,
                 recurrence=topics.get(str(row.get("topic") or "").strip().casefold(), 0),
             )
             salience_inputs[candidate_id] = signals
-            candidates.append(
-                SalienceCandidate(
-                    candidate_id,
-                    scope_marker,
-                    signals,
-                    scope_dimensions=self._row_scope_dimensions(row, enforced_dimensions),
-                )
-            )
+            candidates.append(SalienceCandidate(candidate_id, scope_marker, signals))
             row_by_candidate[candidate_id] = row
 
         advisory = self.salience.assess(candidates)
@@ -610,60 +609,64 @@ class CognitiveRuntimePath:
         return "trusted|" + "|".join(parts or ["single_owner"])
 
     @staticmethod
-    def _enforced_scope_dimensions(
-        identity: TrustedIdentityEvidence | None,
-    ) -> frozenset[str]:
-        """Dimensions the caller is actually constrained to.
+    def _enforced_scope_dimensions() -> dict[str, frozenset[str]]:
+        """Authorization dimensions that actually bound this recall.
 
-        Only dimensions present in the caller's authority grant or trusted
-        identity constrain the recall. In single-owner mode both are empty,
-        so nothing is enforced: stored project/agent/session labels are
-        attribution there, not authorization boundaries, and rows in one
-        authorized recall legitimately vary in them (episodes are ~one
-        session each; knowledge rows mix projects). Enforcing stored labels
-        as scope would fail routine recalls. In a scoped deployment the
-        storage filter already restricts rows to these dimensions, so a row
-        disagreeing on one is a genuine cross-scope mix and the salience
-        check must fire.
+        The boundary is the caller's authority grant, because that grant is
+        what the storage filter is built from (``scope_conditions``). Trusted
+        identity alone is *attribution*, not authorization: in single-owner
+        mode the authority scope is empty while the trusted identity still
+        names an agent, so enforcing identity-only dimensions rejected routine
+        recalls whose rows legitimately mix attribution labels (predictions
+        stamp ``agent``, ordinary stores leave it unset). Each returned
+        dimension carries its full allowed value set, so a multi-value grant
+        (``project: a|b``) does not demand that every row share one value.
         """
-        dimensions: set[str] = set()
         authority = current_authority()
-        if authority is not None:
-            dimensions.update(authority.grant.scope.as_dict().keys())
-        if identity is not None:
-            dimensions.update(identity.scope.as_dict().keys())
-        return frozenset(dimensions)
+        if authority is None:
+            return {}
+        return {
+            dimension: frozenset(values)
+            for dimension, values in authority.grant.scope.as_dict().items()
+            if values
+        }
 
     @staticmethod
-    def _row_scope_dimensions(
-        row: dict[str, Any], enforced: frozenset[str]
-    ) -> tuple[tuple[str, tuple[str, ...]], ...]:
-        """Per-row scope dimensions, restricted to enforced dimensions.
+    def _validate_row_scope(
+        row: dict[str, Any],
+        enforced: dict[str, frozenset[str]],
+        *,
+        candidate_id: str,
+    ) -> None:
+        """Fail closed when a recalled row falls outside the authorized scope.
 
-        Values come from the row's own stored identity fields, stripped,
-        de-duplicated and sorted the same way the advisor renders them.
-        Dimensions the caller is not constrained to are omitted: such rows
-        fall back to the call-level marker in the advisor instead of
-        tripping the check on attribution labels. Dirty labels are dropped
-        rather than crashing the recall (row payloads predate validation).
+        Rows are already filtered by the same grant at storage level; this is
+        the defence-in-depth check that every row admitted into one recall is
+        inside every bounded dimension. Values are compared after stripping
+        (legacy payloads predate identifier validation). A row that is missing
+        a bounded dimension, or carries a value outside the grant, is a genuine
+        cross-scope mix and must not be ranked, summarised, or remembered.
         """
         if not enforced:
-            return ()
-        dimensions: list[tuple[str, tuple[str, ...]]] = []
+            return
         for dimension, field in _SCOPE_DIMENSION_FIELDS:
-            if dimension not in enforced:
+            allowed = enforced.get(dimension)
+            if allowed is None:
                 continue
             raw = row.get(field)
             if isinstance(raw, str):
-                candidates = (raw,)
+                values = (raw,)
             elif isinstance(raw, (list, tuple)):
-                candidates = tuple(item for item in raw if isinstance(item, str))
+                values = tuple(item for item in raw if isinstance(item, str))
             else:
-                continue
-            values = tuple(sorted({value.strip() for value in candidates if value.strip()}))
-            if values:
-                dimensions.append((dimension, values))
-        return tuple(dimensions)
+                values = ()
+            cleaned = {value.strip() for value in values if value.strip()}
+            if not cleaned or not cleaned <= allowed:
+                raise SalienceScopeError(
+                    "salience candidates must share one authorized scope: "
+                    f"{candidate_id} has {dimension}={sorted(cleaned)!r} "
+                    f"outside {sorted(allowed)!r}"
+                )
 
     @staticmethod
     def _session_id(identity: TrustedIdentityEvidence | None, *, explicit: str | None) -> str:
