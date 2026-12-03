@@ -8,9 +8,10 @@ Use runtime health/readiness probes and the published GitHub release when making
 - Recall-scope defect fixed: scope is now bounded by the caller's authority grant instead of the trusted identity. Under the shipped single_owner + `CYBERBRAIN_TRUSTED_AGENT_ID` configuration, `memory_search` had returned `validation_error: salience candidates must share one authorized scope` for every query because recalled rows legitimately mix attribution labels.
 - Correctness batch: idempotent prediction retries survive the wall-clock bound; a capped Dream requeue no longer dead-ends a session or consumes a nightly slot; Evolution fails closed when active-version uniqueness cannot be proven; working-memory snapshots expire and stay bounded; self-model metadata revisions are found beyond the first 100 active rows; the M6 constructor defaults to human review.
 - Security and contract batch: prediction read tools are billed for their real two-source scan, quota exhaustion is reported as `rate_limited` (retryable) instead of a configuration fault, placeholder detection is anchored to whole credential values, the unauthenticated readiness probe is cached, compatibility aliases are documented as compact, and `extensions.embedding_truncated` is documented in both schema specs.
+- Operations batch: the compose template no longer re-enables M6 auto-accept, Dream scheduler knobs are typed `Settings` fields with fail-fast validation, and Dream review provenance is bound to the authenticated caller instead of a free-text label.
 - Release state: the two release tags before the current one exist, but their Release workflow runs failed on the documentation gate (absolute host paths in historical deployment evidence were treated as repo-relative references) and created no GitHub Release. The branch had also stayed 12 commits ahead of `origin/main`, so CI never ran on that work.
 - The current release also fixes the docs gate, gates release tags in CI, requires a tagged commit to be an ancestor of `origin/main`, fixes the integration dream-worker loopback bind, and unifies the Qdrant credential variable.
-- Suite: 986 passed, 1 skipped on Linux (deployment venv); ruff clean.
+- Suite: 1013 passed, 1 skipped on Linux (deployment venv); ruff clean.
 - Runtime: all five services run the single current image; `/health` and `/ready` both 200.
 
 
