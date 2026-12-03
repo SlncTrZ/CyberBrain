@@ -411,3 +411,12 @@ runtime state, and never treat it as the source of truth for the host configurat
 - Host compose (backup `docker-compose.yml.bak-20261203-1844-0.4.3`): image pins 0.4.2 -> 0.4.3 (lines 99, 148, 180, 217, 251). `docker compose config -q` OK; all 5 services recreated, healthy, `/health` 200, `/ready` 200, no error lines in the 10-minute log window.
 - Verification: full suite 966 passed, 1 skipped on Linux (deployment venv), ruff clean. Post-deploy MCP probe: `memory_search` and `knowledge_search` both return rows; the pre-deploy probe returned the scope error for `memory_search`.
 - Rollback: image `cyberbrain:0.4.2` and the compose backup remain on host; reverting is a pin change plus `docker compose up -d`.
+
+## 2026-12-03 - v0.4.4 deploy (correctness + security batch)
+
+- Release: `_version.py` 0.4.3 -> 0.4.4, commit `f43d2b1`, annotated tag `v0.4.4`; GitHub Release created with wheel, sdist and SHA256SUMS. CI green on main and on the tag.
+- Fixes in this release: idempotent prediction retry past the wall-clock bound (`56bb0ee`); Dream requeue cap no longer dead-ends a session or consumes a nightly slot, manual enqueue revives processed jobs (`3f35a07`); self-model metadata revision found outside the first 100 active rows (`2957bcd`); Evolution fails closed when active-version uniqueness cannot be proven (`7ba0bf8`); working-memory snapshots expire on activation and stay bounded (`c9c0efb`); prediction read tools billed their real two-source scan and quota exhaustion reported as `rate_limited`/retryable (`65bd60a`); placeholder detection anchored to the whole credential value (`c824d54`); readiness probe result cached for five seconds (`e8a1f2e`); M6 constructor defaults to human review (`cd782b5`); contracts aligned with shipped behaviour (`c832f4a`).
+- Image: `cyberbrain:0.4.4`, Id `sha256:5f9836b980ee88d69b49adc878354a3cf58c8b6d8877e1ea4f60293e1e63e9f0`, built 2026-12-03 21:34 +07 from the pushed commit; container self-reports 0.4.4. Single image runs all 5 services.
+- Host compose (backup `docker-compose.yml.bak-20261203-2135-0.4.4`): image pins 0.4.3 -> 0.4.4 (lines 99, 148, 180, 217, 251). `docker compose config -q` OK; all 5 services recreated, healthy, `/health` 200, `/ready` 200.
+- Verification: full suite 986 passed, 1 skipped on Linux (deployment venv), ruff clean. Post-deploy MCP probe: `memory_search` and `knowledge_search` return rows.
+- Rollback: image `cyberbrain:0.4.3` and the compose backup remain on host; reverting is a pin change plus `docker compose up -d`.
