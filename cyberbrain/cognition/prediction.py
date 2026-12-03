@@ -181,11 +181,6 @@ class PredictionLearningService:
         event_time_utc = event_time.astimezone(UTC)
         if event_time_utc > now + _PREDICTION_FUTURE_SKEW:
             raise ValueError("prediction event_time must not be in the future")
-        if event_time_utc < now - _PREDICTION_MAX_AGE:
-            raise ValueError(
-                "prediction event_time is too old; "
-                "predictions must be recorded near real-time"
-            )
         if data.correlation_id:
             scope_key = json.dumps(
                 [
@@ -235,6 +230,15 @@ class PredictionLearningService:
                     ):
                         raise ValueError("prediction retry identity or provenance mismatch")
                     return record
+            # Only a call that is about to write must be near real-time. An
+            # idempotent retry of an already-stored Prediction returns the
+            # original record above (specs/PREDICTION_LEARNING.md), even when
+            # the retried event_time is now older than the freshness window.
+            if event_time_utc < now - _PREDICTION_MAX_AGE:
+                raise ValueError(
+                    "prediction event_time is too old; "
+                    "predictions must be recorded near real-time"
+                )
             cognition: dict[str, Any] = {
                 "kind": "prediction",
                 "prediction_id": str(prediction_id),

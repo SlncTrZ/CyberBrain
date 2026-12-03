@@ -689,3 +689,53 @@ def test_prediction_accepts_near_real_time_event_time(learning) -> None:
     )
 
     assert record.source == "cognitive_prediction"
+
+
+def test_prediction_retry_returns_stored_record_even_when_retry_time_is_stale(
+    learning,
+) -> None:
+    service, _memory, repository = learning
+    correlation_id = "corr-retry-stale"
+    original = service.record_prediction(
+        expected_outcome="Retried prediction keeps its prospective evidence.",
+        confidence=0.7,
+        session_id="session-retry",
+        event_time=utc_now() - timedelta(minutes=10),
+        agent="agent-a",
+        correlation_id=correlation_id,
+    )
+
+    # The retry re-sends the same correlation_id with an event_time that is
+    # now older than the freshness window. specs/PREDICTION_LEARNING.md says a
+    # retry returns the stored Prediction with its original event time.
+    retried = service.record_prediction(
+        expected_outcome="Retried prediction keeps its prospective evidence.",
+        confidence=0.7,
+        session_id="session-retry",
+        event_time=utc_now() - timedelta(hours=2),
+        agent="agent-a",
+        correlation_id=correlation_id,
+    )
+
+    assert retried.id == original.id
+    assert retried.event_time == original.event_time
+    assert retried.context["cognition"]["expected_outcome"] == (
+        "Retried prediction keeps its prospective evidence."
+    )
+    assert len(repository.points) == 1
+
+
+@pytest.mark.parametrize("correlation_id", [None, "corr-new-stale"])
+def test_new_stale_prediction_is_still_rejected(learning, correlation_id) -> None:
+    service, _memory, repository = learning
+
+    with pytest.raises(ValueError, match="too old"):
+        service.record_prediction(
+            expected_outcome="Stale prediction without a stored predecessor.",
+            confidence=0.5,
+            session_id="session-stale",
+            event_time=utc_now() - timedelta(hours=2),
+            correlation_id=correlation_id,
+        )
+
+    assert repository.points == {}
