@@ -135,6 +135,22 @@ def test_redact_replaces_secret_values_but_keeps_labels() -> None:
     assert scanner.redact("nothing secret here") == "nothing secret here"
 
 
+def test_marker_substring_in_a_real_credential_is_not_a_placeholder() -> None:
+    """A marker word inside a longer value must not disable detection."""
+    scanner = SecretScanner()
+    value = "my-example-token-123456"
+
+    assert [finding.kind for finding in scanner.scan(f"api_key={value}")] == [
+        "credential_assignment"
+    ]
+    assert scanner.redact(f"api_key={value}") == "api_key=[REDACTED]"
+    assert value not in scanner.redact(f"api_key={value}")
+
+    # Whole-value placeholders stay exempt.
+    assert scanner.scan("api_key=example") == []
+    assert scanner.redact("api_key=<API_KEY>") == "api_key=<API_KEY>"
+
+
 def test_memory_rejects_secret_before_embedding_or_storage() -> None:
     embedding = CountingEmbedding()
     repository = NoopRepository()

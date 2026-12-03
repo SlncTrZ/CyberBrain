@@ -9,18 +9,25 @@ from typing import Any
 
 from cyberbrain.core.errors import SensitiveDataError
 
-_PLACEHOLDER_MARKERS = (
-    "redacted",
-    "example",
-    "placeholder",
-    "your_api_key",
-    "your-api-key",
-    "your_token",
-    "your-token",
-    "changeme",
-    "dummy",
-    "fake",
+# A placeholder exempts a match only when the credential *value* is a
+# placeholder as a whole. A marker appearing inside a longer high-entropy
+# value ("my-example-token-123456") is a real credential that happened to use
+# a documentation-flavoured word, so it must still be detected and redacted.
+_PLACEHOLDER_NORMALIZED = frozenset(
+    {
+        "redacted",
+        "example",
+        "placeholder",
+        "yourapikey",
+        "yourtoken",
+        "changeme",
+        "dummy",
+        "fake",
+        "none",
+        "null",
+    }
 )
+_PLACEHOLDER_PREFIXES = ("your", "replacewith", "changeme", "insertyour", "putyour")
 
 _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
@@ -62,6 +69,13 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+def _match_value(match: re.Match[str]) -> str:
+    """The credential value of a match: the capture group when one exists."""
+    if match.lastindex:
+        return match.group(1)
+    return match.group(0)
+
+
 @dataclass(frozen=True)
 class SecretFinding:
     kind: str
@@ -75,8 +89,7 @@ class SecretScanner:
         findings: list[SecretFinding] = []
         for kind, pattern in _PATTERNS:
             for match in pattern.finditer(text):
-                candidate = match.group(0)
-                if self._looks_like_placeholder(candidate):
+                if self._looks_like_placeholder(_match_value(match)):
                     continue
                 findings.append(SecretFinding(kind=kind))
                 break
@@ -134,7 +147,7 @@ class SecretScanner:
         redacted = text
         for _kind, pattern in _PATTERNS:
             def _replace(match: re.Match[str]) -> str:
-                if self._looks_like_placeholder(match.group(0)):
+                if self._looks_like_placeholder(_match_value(match)):
                     return match.group(0)
                 if match.lastindex:
                     whole = match.group(0)
@@ -148,9 +161,23 @@ class SecretScanner:
 
     @staticmethod
     def _looks_like_placeholder(candidate: str) -> bool:
-        lowered = candidate.casefold()
-        if any(marker in lowered for marker in _PLACEHOLDER_MARKERS):
+        """True only when the credential value is entirely a placeholder.
+
+        Templates (``${TOKEN}``, ``<API_KEY>``) and documentation values
+        (``REDACTED``, ``your_api_key``, ``replace-with-a-token``) are
+        exempt. A marker embedded in a longer value is not: substring
+        matching let real credentials with words like ``example`` in them
+        pass both the ingest gate and read-path redaction.
+        """
+        lowered = candidate.strip()
+        if not lowered:
+            return False
+        if "${" in lowered or "{{" in lowered or "<" in lowered or ">" in lowered:
             return True
-        if "${" in candidate or "{{" in candidate or "<" in candidate:
+        value = lowered.strip("'\"").casefold()
+        normalized = re.sub(r"[^a-z0-9]+", "", value)
+        if not normalized:
+            return False
+        if normalized in _PLACEHOLDER_NORMALIZED:
             return True
-        return False
+        return normalized.startswith(_PLACEHOLDER_PREFIXES)
