@@ -99,6 +99,31 @@ class StubCognitionPath:
         return rows[: kwargs["requested_limit"]]
 
 
+class FakePredictionLearning:
+    """Records read calls so a quota denial can prove dispatch never ran."""
+
+    def __init__(self) -> None:
+        self.observe_calls: list[dict] = []
+        self.pending_calls: list[dict] = []
+
+    def observe(self, **kwargs):
+        self.observe_calls.append(dict(kwargs))
+        return SimpleNamespace(model_dump=lambda mode="json": {"predictions_total": 0})
+
+    def pending(self, **kwargs):
+        self.pending_calls.append(dict(kwargs))
+        return SimpleNamespace(model_dump=lambda mode="json": {"returned": 0, "items": []})
+
+
+class FakeCalibration:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def observe(self, **kwargs):
+        self.calls.append(dict(kwargs))
+        return SimpleNamespace(model_dump=lambda mode="json": {"usable_samples": 0})
+
+
 def _runtime(rows, *, quota_limiter=None, cognition_path=None):
     return SimpleNamespace(
         metrics=FakeMetrics(),
@@ -211,6 +236,55 @@ def test_prefetch_is_charged_to_recall_quota(monkeypatch, tmp_path) -> None:
     # need 30 total, over the 20-record budget.
     denied = _call(monkeypatch, runtime, "knowledge_search", {"query": "x", "limit": 5})
     assert "error" in denied
+
+
+def _prediction_runtime(rows, *, quota_limiter):
+    runtime = _runtime(rows, quota_limiter=quota_limiter)
+    runtime.prediction_learning = FakePredictionLearning()
+    runtime.metacognition_calibration = FakeCalibration()
+    return runtime
+
+
+def test_prediction_read_tools_are_charged_their_two_source_scan(monkeypatch, tmp_path) -> None:
+    policy = QuotaPolicy((QuotaLimit(QuotaResource.RECALL_LIMIT, 12, 60),))
+    limiter = SQLiteQuotaLimiter(tmp_path / "quota.sqlite", policy)
+    runtime = _prediction_runtime([], quota_limiter=limiter)
+
+    # A small legitimate observation fits: 2 rows x 2 sources = 4 charged.
+    allowed = _call(monkeypatch, runtime, "prediction_observe", {"limit": 2})
+    assert allowed == {"predictions_total": 0}
+    assert runtime.prediction_learning.observe_calls == [{"limit": 2}]
+
+    # 10 scanned rows x 2 sources = 20 more, over the 12-record budget.
+    denied = _call(monkeypatch, runtime, "prediction_pending", {"scan_limit": 10})
+    assert denied["error"]["type"] == "rate_limited"
+    assert denied["error"]["retryable"] is True
+    assert runtime.prediction_learning.pending_calls == []
+
+    # 4 already used + 3 rows x 2 sources = 10, still within budget.
+    calibration = _call(monkeypatch, runtime, "calibration_observe", {"limit": 3})
+    assert calibration == {"usable_samples": 0}
+
+    # 10 used + the default 1 000-row scan x 2 = over budget again.
+    denied_default = _call(monkeypatch, runtime, "calibration_observe", {})
+    assert denied_default["error"]["type"] == "rate_limited"
+
+
+def test_prediction_read_limits_reject_bool_and_float(monkeypatch, tmp_path) -> None:
+    limiter = SQLiteQuotaLimiter(
+        tmp_path / "quota.sqlite",
+        QuotaPolicy((QuotaLimit(QuotaResource.RECALL_LIMIT, 5000, 60),)),
+    )
+    runtime = _prediction_runtime([], quota_limiter=limiter)
+
+    for args in ({"limit": True}, {"limit": 2.5}, {"limit": 0}, {"limit": 20_000}):
+        result = _call(monkeypatch, runtime, "prediction_observe", args)
+        assert result["error"]["type"] == "validation_error"
+    assert runtime.prediction_learning.observe_calls == []
+
+    pending = _call(monkeypatch, runtime, "prediction_pending", {"scan_limit": False})
+    assert pending["error"]["type"] == "validation_error"
+    assert runtime.prediction_learning.pending_calls == []
 
 
 def test_classify_error_hides_storage_and_embedding_details() -> None:

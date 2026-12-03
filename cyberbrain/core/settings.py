@@ -82,12 +82,14 @@ class Settings(BaseSettings):
     # limit to null to disable that resource.
     #   requests/min 600       = 10 tool calls/second sustained
     #   writes/min 120         = 2 stores/second (embedding + upsert each)
-    #   recall records/min 5000 = ~33 max-size searches/min at 3x prefetch
+    #   recall records/min 30000 = 200 max-size searches (limit 50, 3x prefetch)
+    #                            or one default prediction_pending scan
+    #                            (2 sources x 10000) with headroom
     #   dream enqueues/hour 24  = manual control path only
     #   background runs/hour 60 = a few Dream reasoner claims per run
     quota_requests_per_minute: int | None = 600
     quota_writes_per_minute: int | None = 120
-    quota_recall_limit: int | None = 5000
+    quota_recall_limit: int | None = 30_000
     quota_dream_enqueues_per_hour: int | None = 24
     quota_background_runs_per_hour: int | None = 60
 

@@ -11,6 +11,7 @@ from cyberbrain.core.errors import (
     EmbeddingError,
     ProviderResponseError,
     ProviderUnavailableError,
+    RateLimitedError,
     SensitiveDataError,
     StorageError,
 )
@@ -23,6 +24,7 @@ class ErrorType(StrEnum):
     CONFLICT = "conflict"
     SENSITIVE_DATA = "sensitive_data"
     CONFIGURATION = "configuration_error"
+    RATE_LIMITED = "rate_limited"
     UNAVAILABLE = "unavailable"
     INTERNAL = "internal_error"
 
@@ -48,6 +50,10 @@ def classify_error(exc: Exception) -> ErrorEnvelope:
         return ErrorEnvelope(ErrorType.SENSITIVE_DATA, str(exc), False)
     if isinstance(exc, ConflictError):
         return ErrorEnvelope(ErrorType.CONFLICT, str(exc), False)
+    if isinstance(exc, RateLimitedError):
+        # Quota exhaustion is transient: the same request can succeed in a
+        # later window, so clients must back off instead of reconfiguring.
+        return ErrorEnvelope(ErrorType.RATE_LIMITED, str(exc), True)
     if isinstance(exc, ConfigurationError):
         return ErrorEnvelope(ErrorType.CONFIGURATION, str(exc), False)
     if isinstance(exc, EmbeddingError | StorageError | ProviderUnavailableError):

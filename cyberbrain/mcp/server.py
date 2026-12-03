@@ -49,6 +49,17 @@ CONTRACT_VERSION = "1"
 SCHEMA_VERSION = str(CURRENT_SCHEMA_VERSION)
 COMPACT_RECALL_MAX_CHARS = 1_200
 _RECALL_VIEWS = {"compact", "full"}
+# Prediction read tools each scroll two bounded sources (predictions and
+# outcomes). The tuple is (argument, default, advertised maximum); the default
+# mirrors the domain-service signature so an omitted argument is still billed
+# for the scan it will perform. Maximums mirror the advertised tool schema so an
+# out-of-range request fails as validation instead of a retryable quota denial.
+_PREDICTION_SCAN_ARGUMENTS: dict[str, tuple[str, int, int]] = {
+    "prediction_observe": ("limit", 1_000, 10_000),
+    "prediction_pending": ("scan_limit", 10_000, 10_000),
+    "calibration_observe": ("limit", 1_000, 10_000),
+}
+_PREDICTION_SCAN_SOURCES = 2
 
 _LOGGER = logging.getLogger(__name__)
 # One scanner for read-path redaction. Detection never echoes values: only
@@ -770,6 +781,13 @@ def _reserve_tool_quota(name: str, args: dict) -> None:
     if name == "knowledge_relations":
         request = RelationRecallRequest.model_validate(args)
         charges[QuotaResource.RECALL_LIMIT] = request.policy.max_nodes
+    scan_tool = _PREDICTION_SCAN_ARGUMENTS.get(name)
+    if scan_tool is not None:
+        field, default, maximum = scan_tool
+        scan_limit = _bounded_scan_limit(args.get(field, default), field=field, maximum=maximum)
+        # Charge the whole scan, not one REQUEST: without this a principal
+        # could buy two 10 000-point scrolls for the price of a single request.
+        charges[QuotaResource.RECALL_LIMIT] = _PREDICTION_SCAN_SOURCES * scan_limit
     if name == "dream_enqueue":
         charges[QuotaResource.DREAM_ENQUEUE] = 1
     if name == "dream_reason_claim":
@@ -780,6 +798,12 @@ def _reserve_tool_quota(name: str, args: dict) -> None:
         if _runtime is not None:
             _runtime.metrics.increment("quota_rejections_total")
         raise
+
+
+def _bounded_scan_limit(value: object, *, field: str, maximum: int) -> int:
+    if type(value) is not int or not 1 <= value <= maximum:
+        raise ValueError(f"{field} must be an integer between 1 and {maximum}")
+    return value
 
 
 def _reject_identity_trust_override(args: dict) -> None:

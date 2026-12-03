@@ -191,8 +191,8 @@ def test_cli_backup_restores_reason_tombstones_and_quota_usage(tmp_path, monkeyp
         assert db.execute(
             "SELECT retired_at FROM dream_reason_runs WHERE request_id='retired'"
         ).fetchone()[0] == "retired"
-    from cyberbrain.core.errors import ConfigurationError
-    with pytest.raises(ConfigurationError):
+    from cyberbrain.core.errors import RateLimitedError
+    with pytest.raises(RateLimitedError):
         SQLiteQuotaLimiter(restored["quotas"], policy).reserve(
             authority(tenant="t", user="u"), {QuotaResource.REQUESTS: 1}, now=11,
         )

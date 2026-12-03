@@ -140,7 +140,11 @@ def test_real_http_mcp_colliding_agents_and_sessions_never_cross_tenants(tmp_pat
             assert prediction["tenant"] == name
             assert prediction["identity_trust"] == "authenticated"
             predictions[name] = prediction["id"]
-        pending = call(client, "fixture-one", sessions["one"], "prediction_pending", {})
+        # Explicit scan budget: prediction_pending is billed for both scanned
+        # sources, and this fixture's recall quota is deliberately tiny.
+        pending = call(client, "fixture-one", sessions["one"], "prediction_pending", {
+            "limit": 10, "scan_limit": 10,
+        })
         assert [item["prediction_id"] for item in pending["items"]] == [predictions["one"]]
         before = len(repo.points)
         denied = call(client, "fixture-one", sessions["one"], "prediction_resolve", {

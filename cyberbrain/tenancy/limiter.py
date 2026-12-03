@@ -9,7 +9,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from cyberbrain.core.errors import ConfigurationError
+from cyberbrain.core.errors import ConfigurationError, RateLimitedError
 from cyberbrain.tenancy.auth import CallerAuthority
 from cyberbrain.tenancy.quota import (
     QuotaDecisionInput,
@@ -20,10 +20,9 @@ from cyberbrain.tenancy.quota import (
 )
 
 
-class QuotaExceededError(ConfigurationError):
+class QuotaExceededError(RateLimitedError):
     def __init__(self, retry_after: int) -> None:
-        super().__init__("runtime quota exceeded")
-        self.retry_after = retry_after
+        super().__init__("runtime quota exceeded", retry_after=retry_after)
 
 
 class SQLiteQuotaLimiter:

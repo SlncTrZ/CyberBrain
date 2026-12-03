@@ -8,6 +8,18 @@ class ConfigurationError(CyberBrainError):
     """Invalid or missing runtime configuration."""
 
 
+class RateLimitedError(CyberBrainError):
+    """Work rejected because a runtime budget is exhausted.
+
+    Distinct from ``ConfigurationError`` on purpose: the configuration is
+    correct and the same request may succeed after the quota window resets.
+    """
+
+    def __init__(self, message: str = "runtime quota exceeded", *, retry_after: int | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 class EmbeddingError(CyberBrainError):
     """Embedding generation failed or returned an incompatible vector."""
 

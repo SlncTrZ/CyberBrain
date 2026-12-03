@@ -69,7 +69,7 @@ def test_m6_self_model_activates_when_thresholds_met() -> None:
     for index in range(21):
         repository.points.extend(_prediction_pair(index))
     evolution = FakeEvolution()
-    path = _path(repository, evolution)
+    path = _path(repository, evolution, m6_auto_accept=True)
 
     result = path.run_self_model(trusted_identity=_trusted_identity(), generated_at=NOW)
 

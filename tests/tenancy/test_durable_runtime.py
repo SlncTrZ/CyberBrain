@@ -15,7 +15,7 @@ from cyberbrain.dreaming.worker import DreamWorker
 from cyberbrain.dreaming.writeback import DreamKnowledgeWriter, DreamWriteStatus
 from cyberbrain.tenancy import bind_authority, current_authority
 from cyberbrain.tenancy.durable import authority_snapshot, restore_authority
-from cyberbrain.tenancy.limiter import SQLiteQuotaLimiter
+from cyberbrain.tenancy.limiter import QuotaExceededError, SQLiteQuotaLimiter
 from cyberbrain.tenancy.quota import QuotaLimit, QuotaPolicy, QuotaResource
 from tests.tenancy.test_runtime_enforcement import authority
 from tests.test_dream_writeback import _gate, _request, _result
@@ -131,10 +131,10 @@ def test_quota_survives_restart_and_rejects_without_partial_reservation(tmp_path
     first = SQLiteQuotaLimiter(path, policy())
     first.reserve(caller, {QuotaResource.REQUESTS: 1}, now=10)
     reopened = SQLiteQuotaLimiter(path, policy())
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(QuotaExceededError):
         reopened.reserve(caller, {QuotaResource.REQUESTS: 2}, now=11)
     reopened.reserve(caller, {QuotaResource.REQUESTS: 1}, now=12)
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(QuotaExceededError):
         first.reserve(caller, {QuotaResource.REQUESTS: 1}, now=13)
     reopened.reserve(caller, {QuotaResource.REQUESTS: 2}, now=60)
 
@@ -143,7 +143,7 @@ def test_agent_rotation_cannot_bypass_tenant_budget(tmp_path):
     limiter = SQLiteQuotaLimiter(tmp_path / "quota.sqlite", policy(1))
     limiter.reserve(authority(tenant="t", user="u1", agent="a"),
                     {QuotaResource.REQUESTS: 1}, now=10)
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(QuotaExceededError):
         limiter.reserve(authority(tenant="t", user="u2", agent="b"),
                         {QuotaResource.REQUESTS: 1}, now=10)
     limiter.reserve(authority(tenant="other", user="u3", agent="a"),
@@ -160,7 +160,7 @@ def test_concurrent_process_connections_do_not_overbook_budget(tmp_path):
         try:
             limiter.reserve(authority(tenant="t"), {QuotaResource.REQUESTS: 1}, now=10)
             outcomes.append("accepted")
-        except ConfigurationError:
+        except QuotaExceededError:
             outcomes.append("denied")
     threads = [threading.Thread(target=reserve, args=(limiter,)) for limiter in limiters]
     for thread in threads:
@@ -176,7 +176,7 @@ def test_recall_ceiling_denial_does_not_consume_request_budget(tmp_path):
         QuotaLimit(QuotaResource.RECALL_LIMIT, 5),
     )))
     caller = authority(agent="a")
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(QuotaExceededError):
         limiter.reserve(caller, {QuotaResource.REQUESTS: 1, QuotaResource.RECALL_LIMIT: 6}, now=10)
     limiter.reserve(caller, {QuotaResource.REQUESTS: 1, QuotaResource.RECALL_LIMIT: 5}, now=10)
 
