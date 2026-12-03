@@ -1,6 +1,6 @@
 # CyberBrain Agent Self-Model Specification v2
 
-> Status: M6 runtime trigger active. Trusted evidence readiness remains fail-closed; current owner-authorized policy auto-accepts generated hypotheses only after that gate passes.
+> Status: M6 runtime trigger active. Trusted evidence readiness remains fail-closed. The default policy requires human review: automatic acceptance is opt-in and only ever applies after the readiness gate passes.
 
 ## Purpose
 
@@ -203,7 +203,7 @@ Rules:
 
 ## M6.2 review and persistence
 
-Persistent Self-Model writes are **accepted-only**. In the current active runtime policy, `prediction_resolve` triggers analysis and the server automatically applies the accepted review transition only when the full trusted readiness gate passes. Operators may disable this automatic acceptance without disabling M6 evidence collection.
+Persistent Self-Model writes are **accepted-only**. In the default runtime policy, `prediction_resolve` triggers analysis and generated hypotheses wait for human review. Automatic acceptance is opt-in (`CYBERBRAIN_COGNITION_M6_AUTO_ACCEPT_ENABLED=true`); when enabled it applies the accepted review transition only after the full trusted readiness gate passes. Leaving it off does not disable M6 evidence collection.
 
 `SelfModelPersistence` rejects pending/rejected hypotheses and stores accepted hypotheses through the existing `KnowledgeEvolutionService` using the canonical Knowledge collection.
 

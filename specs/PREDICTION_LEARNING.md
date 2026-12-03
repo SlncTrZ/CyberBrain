@@ -58,6 +58,8 @@ Optional input:
     importance
     correlation_id
 
+Recording is near real-time: `event_time` may be at most 5 minutes in the future (clock-skew allowance) and at most 1 hour in the past. A genuinely new Prediction outside that window is rejected as a retrospective reconstruction and writes nothing. A correlation-id retry of an already stored Prediction is exempt from the age bound, because it returns the original record rather than writing.
+
 The stored Episode uses:
 
     source = cognitive_prediction

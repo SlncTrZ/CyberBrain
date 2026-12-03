@@ -83,7 +83,7 @@ Search thresholds, Dream budgets, scheduler timing, provider/model order, timeou
 - `dream_reviews` supports bounded keyset pagination via `review_cursor`.
 - `review_backlog` diagnostics open the audit database read-only; they approve, delete, or promote nothing.
 - Reason-inbox retirement is explicit owner maintenance, dry-run by default, with replay tombstones.
-- Scheduler heartbeat is opt-in; deployment owners must mount the heartbeat path for the healthcheck.
+- Scheduler heartbeat is enabled by the compose source; non-compose deployments must set the heartbeat path themselves for the healthcheck.
 
 ## Historical runtime evidence
 

@@ -168,7 +168,7 @@ CYBERBRAIN_COGNITION_PREFETCH_MULTIPLIER
 CYBERBRAIN_COGNITION_CONCEPT_EVIDENCE_LIMIT
 ```
 
-Current defaults enable M3–M7, M6 accepted-only automatic review after readiness, and event-driven M7 actuation. Operators may disable individual behavioral layers without changing schema or rolling back the V2 corpus.
+Current defaults enable M3–M7, M6 hypotheses are human-reviewed unless automatic acceptance is explicitly enabled, and event-driven M7 actuation is on. Operators may disable individual behavioral layers without changing schema or rolling back the V2 corpus.
 
 ## Safety invariants
 
