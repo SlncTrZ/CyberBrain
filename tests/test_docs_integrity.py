@@ -25,6 +25,37 @@ REFERENCE_PATTERN = re.compile(r"`([^`]+.(?:md|json|ya?ml))`")
 GENERATED_REFERENCES = {
     "config/dream-routes.json",
 }
+# Absolute POSIX path, Windows drive path, or home-relative path.
+ABSOLUTE_HOST_REFERENCE_PATTERN = re.compile(r"^(?:/|[A-Za-z]:[\\/]|~)")
+
+
+def _is_absolute_host_reference(reference: str) -> bool:
+    """Return True when the reference names an absolute host path, not a repo path.
+
+    Historical deployment evidence may cite paths on the deployment host (for
+    example ``/home/<user>/docker-all/docker-compose.yml``). Such references
+    cannot and must not resolve inside the repository tree, and ``Path`` joining
+    keeps an absolute path absolute, so they are skipped instead of reported
+    missing.
+    """
+    return bool(ABSOLUTE_HOST_REFERENCE_PATTERN.match(reference))
+
+
+def reference_resolves(source: Path, reference: str, root: Path) -> bool:
+    """Return True when a backticked reference resolves for ``source``.
+
+    Absolute host paths are treated as out of scope and always resolve.
+    Otherwise the reference must exist relative to the repository root or to
+    the referencing document.
+    """
+    if _is_absolute_host_reference(reference):
+        return True
+
+    candidates = (
+        root / reference,
+        source.parent / reference,
+    )
+    return any(candidate.exists() for candidate in candidates)
 
 
 def test_docs_top_level_contains_only_current_guidance() -> None:
@@ -68,14 +99,30 @@ def test_document_references_resolve() -> None:
             if reference in GENERATED_REFERENCES or "<" in reference or ">" in reference:
                 continue
 
-            candidates = (
-                ROOT / reference,
-                source.parent / reference,
-            )
-            if not any(candidate.exists() for candidate in candidates):
+            if not reference_resolves(source, reference, ROOT):
                 missing.append((str(source.relative_to(ROOT)), reference))
 
     assert missing == []
+
+
+def test_absolute_host_references_do_not_break_resolution(tmp_path: Path) -> None:
+    source = tmp_path / "docs" / "history" / "deployment_fingerprint.md"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        "Historical evidence: `/home/deployer/docker-all/docker-compose.yml`\n",
+        encoding="utf-8",
+    )
+
+    absolute_references = (
+        "/home/deployer/docker-all/docker-compose.yml",
+        "C:\\deploy\\docker-all\\docker-compose.yml",
+        "C:/deploy/docker-all/docker-compose.yml",
+        "~/deploy/docker-compose.yml",
+    )
+    for reference in absolute_references:
+        assert reference_resolves(source, reference, tmp_path), reference
+
+    assert not reference_resolves(source, "docs/missing/docker-compose.yml", tmp_path)
 
 
 def test_illustrative_yaml_states_that_runtime_does_not_load_it() -> None:
