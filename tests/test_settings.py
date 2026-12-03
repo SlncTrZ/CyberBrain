@@ -120,3 +120,65 @@ def test_active_cognition_bounds_are_validated() -> None:
             require_auth=False, host="127.0.0.1",
             cognition_concept_evidence_limit=7,
         ).validate_runtime()
+
+
+_DREAM_SCHEDULER_ENV = (
+    "CYBERBRAIN_DREAM_SCHEDULER_PAGE_SIZE",
+    "CYBERBRAIN_DREAM_SCHEDULER_MAX_POINTS",
+    "CYBERBRAIN_DREAM_SCHEDULER_QUIET_MINUTES",
+    "CYBERBRAIN_DREAM_SCHEDULER_TOPIC_LIMIT",
+    "CYBERBRAIN_DREAM_SCHEDULER_MAX_JOBS",
+    "CYBERBRAIN_DREAM_SCHEDULER_UTC",
+    "CYBERBRAIN_DREAM_SCHEDULER_HEARTBEAT",
+)
+
+
+def test_dream_scheduler_defaults_are_owned_by_settings(monkeypatch) -> None:
+    for name in _DREAM_SCHEDULER_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    settings = Settings()
+
+    assert settings.dream_scheduler_page_size == 512
+    assert settings.dream_scheduler_max_points == 20_000
+    assert settings.dream_scheduler_quiet_minutes == 60
+    assert settings.dream_scheduler_topic_limit == 3
+    assert settings.dream_scheduler_max_jobs == 5
+    assert settings.dream_scheduler_utc == "23:50"
+    assert settings.dream_scheduler_heartbeat is None
+    # No auth token/quota policy here on purpose: the scheduler container
+    # carries neither, so this gate must not demand the full runtime contract.
+    settings.validate_dream_scheduler()
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "match"),
+    [
+        ("dream_scheduler_page_size", 0, "DREAM_SCHEDULER_PAGE_SIZE"),
+        ("dream_scheduler_max_points", 0, "DREAM_SCHEDULER_MAX_POINTS"),
+        ("dream_scheduler_quiet_minutes", -1, "DREAM_SCHEDULER_QUIET_MINUTES"),
+        ("dream_scheduler_topic_limit", -1, "DREAM_SCHEDULER_TOPIC_LIMIT"),
+        ("dream_scheduler_max_jobs", 0, "DREAM_SCHEDULER_MAX_JOBS"),
+    ],
+)
+def test_dream_scheduler_bounds_are_validated(field: str, value: int, match: str) -> None:
+    with pytest.raises(ConfigurationError, match=match):
+        Settings(**{field: value}).validate_dream_scheduler()
+
+
+def test_dream_scheduler_allows_zero_quiet_minutes_and_topic_limit() -> None:
+    Settings(
+        dream_scheduler_quiet_minutes=0,
+        dream_scheduler_topic_limit=0,
+    ).validate_dream_scheduler()
+
+
+@pytest.mark.parametrize("value", ["24:00", "23:60", "2350", "23:5", "ab:cd", ""])
+def test_dream_scheduler_rejects_invalid_utc(value: str) -> None:
+    with pytest.raises(ConfigurationError, match="DREAM_SCHEDULER_UTC"):
+        Settings(dream_scheduler_utc=value).validate_dream_scheduler()
+
+
+@pytest.mark.parametrize("value", ["00:00", "23:59", " 23:50 "])
+def test_dream_scheduler_accepts_valid_utc(value: str) -> None:
+    Settings(dream_scheduler_utc=value).validate_dream_scheduler()

@@ -331,6 +331,46 @@ def test_scheduler_rejects_invalid_max_jobs(tmp_path, monkeypatch):
         scheduler.run_once()
 
 
+def test_scheduler_honours_env_quiet_minutes_through_settings(tmp_path, monkeypatch):
+    # 90 minutes of quiet: an episode from 90 minutes ago is still too fresh
+    # for a 120-minute quiet window, so env -> Settings -> cutoff must hold.
+    monkeypatch.setattr(
+        scheduler,
+        "qdrant_scroll_pending",
+        lambda: _session_points("session-quiet", hours_ago=1.5),
+    )
+    monkeypatch.setenv("CYBERBRAIN_DREAM_QUEUE_DB", str(tmp_path / "queue.sqlite"))
+    monkeypatch.setenv("CYBERBRAIN_DREAM_SCHEDULER_QUIET_MINUTES", "120")
+
+    summary = scheduler.run_once(dry_run=True)
+
+    assert summary["quiet_minutes"] == 120
+    assert summary["eligible_sessions"] == 0
+    assert summary["deferred_active_sessions"] == 1
+
+    monkeypatch.setenv("CYBERBRAIN_DREAM_SCHEDULER_QUIET_MINUTES", "60")
+    assert scheduler.run_once(dry_run=True)["eligible_sessions"] == 1
+
+
+def test_scheduler_fails_fast_on_invalid_utc_from_env(monkeypatch):
+    from cyberbrain.core.errors import ConfigurationError
+
+    monkeypatch.setenv("CYBERBRAIN_DREAM_SCHEDULER_UTC", "24:00")
+
+    # Must fail before the wait loop instead of at the nominal run time.
+    with pytest.raises(ConfigurationError, match="DREAM_SCHEDULER_UTC"):
+        scheduler.run_scheduler()
+
+
+def test_scheduler_reads_heartbeat_path_through_settings(tmp_path, monkeypatch):
+    from cyberbrain.core.settings import Settings
+
+    heartbeat = tmp_path / "heartbeat.json"
+    monkeypatch.setenv("CYBERBRAIN_DREAM_SCHEDULER_HEARTBEAT", str(heartbeat))
+
+    assert Settings().dream_scheduler_heartbeat == str(heartbeat)
+
+
 def test_scheduler_orders_oldest_session_first(tmp_path, monkeypatch):
     points = _session_points("session-z", hours_ago=5) + _session_points(
         "session-a", hours_ago=2

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import time
 import urllib.request
 from collections import Counter
@@ -17,7 +16,6 @@ from cyberbrain.core.settings import Settings
 from cyberbrain.dreaming.heartbeat import heartbeat_status, write_heartbeat
 from cyberbrain.dreaming.queue import PROCESSED_STATUS, DreamQueue
 from cyberbrain.tenancy import (
-    DeploymentMode,
     IdentityScope,
     OperationClass,
     authority_for_authenticated_scope,
@@ -55,15 +53,18 @@ def parse_time(value: object) -> datetime | None:
 
 
 def qdrant_scroll_pending() -> list[dict[str, Any]]:
-    base_url = os.environ.get("CYBERBRAIN_QDRANT_URL", "http://qdrant:6333").rstrip("/")
-    # The episodic collection is a deployment setting, not a scheduler
-    # private: read it through Settings so the scheduler and the server can
-    # never disagree about which collection holds pending episodes.
-    collection = Settings().episodic_collection
-    api_key = (os.environ.get("CYBERBRAIN_QDRANT_API_KEY") or "").strip()
-    page_size = int(os.environ.get("CYBERBRAIN_DREAM_SCHEDULER_PAGE_SIZE", "512"))
-    max_points = int(os.environ.get("CYBERBRAIN_DREAM_SCHEDULER_MAX_POINTS", "20000"))
+    # Deployment configuration comes from Settings (SOC): the scheduler never
+    # reads these knobs from os.environ directly, so a bad value is a typed,
+    # validated configuration error instead of an untyped string parse.
+    settings = Settings()
+    base_url = settings.qdrant_url.rstrip("/")
+    collection = settings.episodic_collection
+    api_key = (settings.qdrant_api_key or "").strip()
+    page_size = settings.dream_scheduler_page_size
+    max_points = settings.dream_scheduler_max_points
 
+    # Defence in depth: Settings validates the same bounds, but this function
+    # is also reachable on its own, so keep the cheap guards.
     if page_size < 1:
         raise ValueError("CYBERBRAIN_DREAM_SCHEDULER_PAGE_SIZE must be >= 1")
     if max_points < 1:
@@ -114,6 +115,9 @@ def qdrant_scroll_pending() -> list[dict[str, Any]]:
 def collect_candidates(points: list[dict[str, Any]]) -> dict[str, SessionCandidate]:
     sessions: dict[str, SessionCandidate] = {}
     partitions: dict[tuple[str, str], str] = {}
+    # One deployment-mode read per run, through the same Settings the server
+    # uses, instead of a per-point os.environ lookup.
+    mode = Settings().deployment_mode
     for point in points:
         payload = point.get("payload") or {}
         session_id = str(payload.get("session_id") or "").strip()
@@ -125,7 +129,6 @@ def collect_candidates(points: list[dict[str, Any]]) -> dict[str, SessionCandida
             key: payload[key] for key in ("tenant", "user", "agent", "project")
             if payload.get(key) is not None
         }
-        mode = DeploymentMode(os.environ.get("CYBERBRAIN_DEPLOYMENT_MODE", "single_owner"))
         try:
             scoped_authority = authority_for_authenticated_scope(
                 mode, scope=IdentityScope.from_values(**identity),
@@ -182,20 +185,22 @@ def top_values(counter: Counter[str], limit: int) -> list[str]:
 
 def run_once(*, dry_run: bool = False) -> dict[str, Any]:
     now = datetime.now(UTC)
-    quiet_minutes = int(os.environ.get("CYBERBRAIN_DREAM_SCHEDULER_QUIET_MINUTES", "60"))
-    topic_limit = int(os.environ.get("CYBERBRAIN_DREAM_SCHEDULER_TOPIC_LIMIT", "3"))
-    enqueue_limit = int(os.environ.get("CYBERBRAIN_DREAM_SCHEDULER_MAX_JOBS", "5"))
+    settings = Settings()
+    quiet_minutes = settings.dream_scheduler_quiet_minutes
+    topic_limit = settings.dream_scheduler_topic_limit
+    enqueue_limit = settings.dream_scheduler_max_jobs
+    # Defence in depth with the historical operator-facing messages; the
+    # authoritative type/bounds check lives in Settings.
     if enqueue_limit < 1:
         raise ValueError("CYBERBRAIN_DREAM_SCHEDULER_MAX_JOBS must be >= 1")
     if quiet_minutes < 0:
         raise ValueError("CYBERBRAIN_DREAM_SCHEDULER_QUIET_MINUTES must be >= 0")
     if topic_limit < 0:
         raise ValueError("CYBERBRAIN_DREAM_SCHEDULER_TOPIC_LIMIT must be >= 0")
+    settings.validate_dream_scheduler()
 
     cutoff = now - timedelta(minutes=quiet_minutes)
-    queue = DreamQueue(
-        os.environ.get("CYBERBRAIN_DREAM_QUEUE_DB", "/data/dream_queue.sqlite")
-    )
+    queue = DreamQueue(settings.dream_queue_db)
 
     try:
         points = qdrant_scroll_pending()
@@ -204,7 +209,7 @@ def run_once(*, dry_run: bool = False) -> dict[str, Any]:
         # do not go silent -- emit the summary so the night is observable,
         # then let the error propagate so run_scheduler records the failure
         # in the heartbeat.
-        cap = int(os.environ.get("CYBERBRAIN_DREAM_SCHEDULER_MAX_POINTS", "20000"))
+        cap = settings.dream_scheduler_max_points
         print(json.dumps({
             "event": "dream_scheduler_summary",
             "run_at": now.isoformat(),
@@ -344,10 +349,12 @@ def parse_schedule(value: str) -> tuple[int, int]:
 
 
 def run_scheduler() -> None:
-    schedule = os.environ.get("CYBERBRAIN_DREAM_SCHEDULER_UTC", "23:50").strip()
+    settings = Settings()
+    settings.validate_dream_scheduler()
+    schedule = settings.dream_scheduler_utc.strip()
     hour, minute = parse_schedule(schedule)
 
-    heartbeat_path = os.environ.get("CYBERBRAIN_DREAM_SCHEDULER_HEARTBEAT")
+    heartbeat_path = settings.dream_scheduler_heartbeat
     last_success = None
     last_error = None
     while True:

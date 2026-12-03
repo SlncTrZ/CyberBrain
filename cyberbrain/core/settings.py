@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 
+import re
 from typing import cast
 
 from pydantic import Field
@@ -9,6 +10,8 @@ from cyberbrain.core.errors import ConfigurationError
 from cyberbrain.tenancy import DeploymentMode, IdentityScope
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+# ``HH:MM`` in 00:00-23:59; anchored by ``fullmatch`` at the call site.
+_SCHEDULE_UTC_PATTERN = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -111,6 +114,17 @@ class Settings(BaseSettings):
     dream_per_bucket_limit: int = 5
     dream_retrieval_score_threshold: float | None = 0.55
     dream_default_domain: str | None = "engineering"
+
+    # Nightly Dream enqueue scheduler. Owned here (not read ad hoc from
+    # ``os.environ`` inside the scheduler) so the knobs are typed, bounded
+    # and validated before the run starts instead of at 23:50.
+    dream_scheduler_page_size: int = 512
+    dream_scheduler_max_points: int = 20_000
+    dream_scheduler_quiet_minutes: int = 60
+    dream_scheduler_topic_limit: int = 3
+    dream_scheduler_max_jobs: int = 5
+    dream_scheduler_utc: str = "23:50"
+    dream_scheduler_heartbeat: str | None = None
 
     def quota_policy(self):
         from cyberbrain.tenancy.quota import QuotaLimit, QuotaPolicy, QuotaResource
@@ -245,6 +259,29 @@ class Settings(BaseSettings):
                 "authentication must not be disabled when the server binds a "
                 "non-loopback address; set CYBERBRAIN_HOST to 127.0.0.1 (or ::1) "
                 "for unauthenticated local use"
+            )
+
+    def validate_dream_scheduler(self) -> None:
+        """Validate the nightly Dream scheduler knobs.
+
+        Deliberately independent of ``validate_runtime``: the scheduler
+        container carries no MCP auth token or quota policy, so requiring the
+        full runtime contract would fail closed for the wrong reason. Bounds
+        are what the scheduler itself needs to trust before it scans.
+        """
+        if self.dream_scheduler_page_size < 1:
+            raise ConfigurationError("CYBERBRAIN_DREAM_SCHEDULER_PAGE_SIZE must be >= 1")
+        if self.dream_scheduler_max_points < 1:
+            raise ConfigurationError("CYBERBRAIN_DREAM_SCHEDULER_MAX_POINTS must be >= 1")
+        if self.dream_scheduler_quiet_minutes < 0:
+            raise ConfigurationError("CYBERBRAIN_DREAM_SCHEDULER_QUIET_MINUTES must be >= 0")
+        if self.dream_scheduler_topic_limit < 0:
+            raise ConfigurationError("CYBERBRAIN_DREAM_SCHEDULER_TOPIC_LIMIT must be >= 0")
+        if self.dream_scheduler_max_jobs < 1:
+            raise ConfigurationError("CYBERBRAIN_DREAM_SCHEDULER_MAX_JOBS must be >= 1")
+        if not _SCHEDULE_UTC_PATTERN.fullmatch(self.dream_scheduler_utc.strip()):
+            raise ConfigurationError(
+                "CYBERBRAIN_DREAM_SCHEDULER_UTC must be HH:MM between 00:00 and 23:59"
             )
 
     def validate_dream_worker(self) -> None:
