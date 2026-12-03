@@ -22,8 +22,10 @@ from cyberbrain.tenancy import (
     DeploymentMode,
     IdentityScope,
     OperationClass,
+    TrustedIdentityEvidence,
     authority_for_authenticated_scope,
     bind_authority,
+    bind_trusted_identity,
 )
 from cyberbrain.tenancy.limiter import SQLiteQuotaLimiter
 from cyberbrain.tenancy.quota import QuotaLimit, QuotaPolicy, QuotaResource
@@ -285,6 +287,117 @@ def test_prediction_read_limits_reject_bool_and_float(monkeypatch, tmp_path) -> 
     pending = _call(monkeypatch, runtime, "prediction_pending", {"scan_limit": False})
     assert pending["error"]["type"] == "validation_error"
     assert runtime.prediction_learning.pending_calls == []
+
+
+class RecordingDreamOperations:
+    def __init__(self) -> None:
+        self.review_calls: list[dict] = []
+
+    def review(self, **kwargs):
+        self.review_calls.append(dict(kwargs))
+        return dict(kwargs)
+
+
+_MULTI_USER_SCOPE = IdentityScope.from_values(
+    tenant="tenant-a", user="alice", agent="agent-a",
+)
+MULTI_USER_AUTHORITY = authority_for_authenticated_scope(
+    DeploymentMode.MULTI_USER,
+    scope=_MULTI_USER_SCOPE,
+    operations=frozenset(OperationClass),
+)
+AGENT_SCOPE = IdentityScope.from_values(agent="agent-a")
+AGENT_AUTHORITY = authority_for_authenticated_scope(
+    DeploymentMode.AGENT_READY,
+    scope=AGENT_SCOPE,
+    operations=frozenset(OperationClass),
+)
+
+
+def _identity(scope: IdentityScope) -> TrustedIdentityEvidence:
+    return TrustedIdentityEvidence.from_authentication_boundary(
+        scope=scope,
+        authentication_source="unit-test-auth-boundary",
+    )
+
+
+def _call_dream_review(monkeypatch, *, authority, identity, args):
+    operations = RecordingDreamOperations()
+    monkeypatch.setattr(mcp_server, "_runtime", _runtime([]))
+    monkeypatch.setattr(mcp_server, "_dream_operations", operations)
+    with bind_authority(authority):
+        if identity is None:
+            result = asyncio.run(call_tool("dream_review_resolve", args))
+        else:
+            with bind_trusted_identity(identity):
+                result = asyncio.run(call_tool("dream_review_resolve", args))
+    return json.loads(result[0].text), operations
+
+
+def _review_args(**overrides):
+    args = {
+        "dream_run_id": "run-1",
+        "candidate_index": 0,
+        "resolution": "rejected",
+        "reason": "checked",
+    }
+    args.update(overrides)
+    return args
+
+
+def test_dream_review_rejects_reviewer_of_another_identity(monkeypatch) -> None:
+    result, operations = _call_dream_review(
+        monkeypatch,
+        authority=MULTI_USER_AUTHORITY,
+        identity=_identity(_MULTI_USER_SCOPE),
+        args=_review_args(reviewer="mallory"),
+    )
+    assert result["error"]["type"] == "validation_error"
+    assert "reviewer" in result["error"]["message"]
+    # The forged attribution never reaches the audit write path.
+    assert operations.review_calls == []
+
+
+def test_dream_review_omitted_reviewer_records_authenticated_principal(monkeypatch) -> None:
+    result, operations = _call_dream_review(
+        monkeypatch,
+        authority=MULTI_USER_AUTHORITY,
+        identity=_identity(_MULTI_USER_SCOPE),
+        args=_review_args(),
+    )
+    assert result["reviewer"] == "alice"
+    assert operations.review_calls[0]["reviewer"] == "alice"
+
+
+def test_dream_review_single_agent_binding_checks_trusted_agent(monkeypatch) -> None:
+    rejected, denied = _call_dream_review(
+        monkeypatch,
+        authority=AGENT_AUTHORITY,
+        identity=_identity(AGENT_SCOPE),
+        args=_review_args(reviewer="agent-b"),
+    )
+    assert rejected["error"]["type"] == "validation_error"
+    assert denied.review_calls == []
+
+    accepted, allowed = _call_dream_review(
+        monkeypatch,
+        authority=AGENT_AUTHORITY,
+        identity=_identity(AGENT_SCOPE),
+        args=_review_args(reviewer="agent-a"),
+    )
+    assert accepted["reviewer"] == "agent-a"
+    assert allowed.review_calls[0]["reviewer"] == "agent-a"
+
+
+def test_dream_review_single_owner_keeps_supplied_label(monkeypatch) -> None:
+    result, operations = _call_dream_review(
+        monkeypatch,
+        authority=CALLER_AUTHORITY,
+        identity=None,
+        args=_review_args(reviewer="human:test"),
+    )
+    assert result["reviewer"] == "human:test"
+    assert operations.review_calls[0]["reviewer"] == "human:test"
 
 
 def test_classify_error_hides_storage_and_embedding_details() -> None:

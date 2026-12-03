@@ -1,9 +1,15 @@
 # SPDX-License-Identifier: MPL-2.0
 
+import asyncio
+import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
+import cyberbrain.mcp.server as mcp_server
 from cyberbrain.dreaming.audit import DreamRunAuditStore
 from cyberbrain.dreaming.gate import CandidateGateResult, DreamGateResult, PromotionDecision
+from cyberbrain.dreaming.operations import DreamOperations
+from cyberbrain.dreaming.queue import DreamQueue
 from cyberbrain.dreaming.reasoner import (
     DreamCandidate,
     DreamReasoningRequest,
@@ -11,6 +17,15 @@ from cyberbrain.dreaming.reasoner import (
     EvidenceItem,
 )
 from cyberbrain.dreaming.review import DreamReviewResolver
+from cyberbrain.tenancy import (
+    DeploymentMode,
+    IdentityScope,
+    OperationClass,
+    TrustedIdentityEvidence,
+    authority_for_authenticated_scope,
+    bind_authority,
+    bind_trusted_identity,
+)
 
 
 def _request() -> DreamReasoningRequest:
@@ -123,3 +138,57 @@ def test_review_rejection_becomes_reject_without_mutating_original_gate(tmp_path
     assert original.candidates[0].decision == PromotionDecision.REVIEW
     assert resolved.candidates[0].decision == PromotionDecision.REJECT
     assert "human_review_rejected" in resolved.candidates[0].reasons
+
+
+_REVIEW_SCOPE = IdentityScope.from_values(
+    tenant="tenant-a", user="alice", agent="agent-a",
+)
+_REVIEW_AUTHORITY = authority_for_authenticated_scope(
+    DeploymentMode.MULTI_USER,
+    scope=_REVIEW_SCOPE,
+    operations=frozenset(OperationClass),
+)
+
+
+def _resolve_via_mcp(monkeypatch, tmp_path, **overrides):
+    with bind_authority(_REVIEW_AUTHORITY):
+        store = _prepare_store(tmp_path)
+    monkeypatch.setattr(mcp_server, "_runtime", SimpleNamespace())
+    monkeypatch.setattr(
+        mcp_server,
+        "_dream_operations",
+        DreamOperations(queue=DreamQueue(tmp_path / "queue.sqlite"), audit=store),
+    )
+    args = {
+        "dream_run_id": "dream-run-review",
+        "candidate_index": 0,
+        "resolution": "rejected",
+        "reason": "checked",
+        **overrides,
+    }
+    identity = TrustedIdentityEvidence.from_authentication_boundary(
+        scope=_REVIEW_SCOPE,
+        authentication_source="unit-test-auth-boundary",
+    )
+    with bind_authority(_REVIEW_AUTHORITY), bind_trusted_identity(identity):
+        result = asyncio.run(mcp_server.call_tool("dream_review_resolve", args))
+    return store, json.loads(result[0].text)
+
+
+def test_mcp_review_rejects_forged_reviewer_without_writing_audit_row(
+    tmp_path, monkeypatch,
+) -> None:
+    store, result = _resolve_via_mcp(monkeypatch, tmp_path, reviewer="mallory")
+
+    assert result["error"]["type"] == "validation_error"
+    assert store.review_resolution("dream-run-review", 0) is None
+    assert len(store.pending_reviews()) == 1
+
+
+def test_mcp_review_omitted_reviewer_records_authenticated_principal(
+    tmp_path, monkeypatch,
+) -> None:
+    store, result = _resolve_via_mcp(monkeypatch, tmp_path)
+
+    assert result["reviewer"] == "alice"
+    assert store.review_resolution("dream-run-review", 0)["reviewer"] == "alice"

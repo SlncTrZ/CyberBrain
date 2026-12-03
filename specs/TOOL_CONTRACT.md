@@ -263,6 +263,10 @@ Lists unresolved evidence-gated candidates requiring review.
 
 Records an approve/reject decision with reviewer provenance for one existing review candidate.
 
+- `reviewer` is optional. When the caller is bound to a trusted identity it must name that identity — the single trusted agent, or the authenticated principal under a principal-registry/multi-user deployment. A different value fails closed with a validation error and writes no review record. When omitted, the authenticated identity is recorded.
+- A single-owner runtime that binds no trusted identity has no identity to compare against, so the supplied label is recorded unchanged.
+- The recorded reviewer is provenance only: it grants no authority, and scope authorization and the review state machine are unchanged.
+
 No Dreaming tool has direct Knowledge write authority. Reasoning results still pass evidence validation, promotion policy, optional review, and Knowledge Evolution before durable Knowledge can change.
 
 ### Promotion gate

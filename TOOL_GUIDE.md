@@ -153,7 +153,7 @@ See `specs/METACOGNITION_CALIBRATION.md`. `prediction_resolve` triggers M6 evalu
 - `dream_reason_claim` leases the next pending bounded micro-reasoning task to an external MCP consumer such as a dedicated ChatGPT Reasoner session.
 - `dream_reason_submit` submits structured evidence-grounded claims for the active lease; task ID, claim token, confidence, and evidence references are validated before acceptance.
 - `dream_reviews` lists unresolved evidence-gated candidates that require human review.
-- `dream_review_resolve` approves or rejects one existing review candidate and records reviewer provenance.
+- `dream_review_resolve` approves or rejects one existing review candidate. Reviewer provenance is bound to the authenticated caller: a supplied `reviewer` must equal the trusted agent (single-owner/agent deployment) or the authenticated principal (principal-registry/multi-user deployment), a different value fails closed as a validation error without writing a review record, and an omitted `reviewer` records that authenticated identity. A single-owner runtime that binds no trusted identity keeps accepting the supplied label, because it has no other identity to bind. The field is provenance only and grants nothing.
 
 Dreaming operations do not expose a direct write path. A candidate can reach Knowledge only through Reasoner provenance validation, the promotion gate, optional review resolution, and Knowledge Evolution writeback.
 

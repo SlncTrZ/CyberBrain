@@ -33,9 +33,12 @@ from cyberbrain.schemas.models import (
     Verification,
 )
 from cyberbrain.tenancy import (
+    DeploymentMode,
+    IdentityDimension,
     IdentityScope,
     OperationClass,
     ScopeAuthorizationPolicy,
+    TrustedIdentityEvidence,
     current_authority,
     current_trusted_identity,
     normalize_identifier,
@@ -692,18 +695,29 @@ def _tool_catalog() -> list[types.Tool]:
         ),
         types.Tool(
             name="dream_review_resolve",
-            description="Approve or reject one already-gated Dreaming review candidate.",
+            description=(
+                "Approve or reject one already-gated Dreaming review candidate. Reviewer "
+                "provenance is bound to the authenticated caller identity."
+            ),
             inputSchema={
                 "type": "object",
                 "properties": {
                     "dream_run_id": {"type": "string"},
                     "candidate_index": {"type": "integer", "minimum": 0},
                     "resolution": {"type": "string", "enum": ["approved", "rejected"]},
-                    "reviewer": {"type": "string"},
+                    "reviewer": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": (
+                            "Optional reviewer label. When the caller is bound to a trusted "
+                            "identity it must match that identity; omit it to record the "
+                            "authenticated identity."
+                        ),
+                    },
                     "reason": {"type": "string"},
                     "domain": {"type": "string"},
                 },
-                "required": ["dream_run_id", "candidate_index", "resolution", "reviewer"],
+                "required": ["dream_run_id", "candidate_index", "resolution"],
                 "additionalProperties": False,
             },
         ),
@@ -717,10 +731,12 @@ async def call_tool(name: str, arguments: dict | None) -> list[types.TextContent
     try:
         _authorize_tool(name)
         args = dict(arguments or {})
-        if name == "dream_review_resolve" and args.get("resolution") == "approved":
-            authority = current_authority()
-            if authority is None or OperationClass.WRITE not in authority.grant.operations:
-                raise ConfigurationError("approval requires canonical write authority")
+        if name == "dream_review_resolve":
+            _bind_authenticated_reviewer(args)
+            if args.get("resolution") == "approved":
+                authority = current_authority()
+                if authority is None or OperationClass.WRITE not in authority.grant.operations:
+                    raise ConfigurationError("approval requires canonical write authority")
         if name in {"knowledge_store", "memory_store", "prediction_record"}:
             # Synchronous trust-override rejections run before any quota
             # reservation, so a call that is always rejected never consumes
@@ -884,6 +900,67 @@ def _apply_trusted_prediction_agent(args: dict) -> str | None:
         raise ConfigurationError("prediction agent does not match trusted caller identity")
     args["agent"] = trusted_agent
     return trusted_agent
+
+
+def _authenticated_reviewer_labels(identity: TrustedIdentityEvidence) -> tuple[str, ...]:
+    """Reviewer labels the trusted authentication boundary vouches for.
+
+    The first label is the identity recorded when the caller omits a reviewer:
+    the authenticated user under a principal-registry/multi-user deployment,
+    otherwise the single trusted agent. Scope values are already normalized by
+    ``IdentityScope``; only dimensions resolving exactly one value count.
+    """
+    singles: dict[IdentityDimension, str] = {}
+    for dimension in (
+        IdentityDimension.AGENT,
+        IdentityDimension.USER,
+        IdentityDimension.TENANT,
+    ):
+        values = identity.scope.values(dimension)
+        if len(values) == 1:
+            singles[dimension] = next(iter(values))
+    authority = current_authority()
+    user_first = (
+        authority is not None and authority.deployment_mode is DeploymentMode.MULTI_USER
+    )
+    order = (
+        (IdentityDimension.USER, IdentityDimension.AGENT, IdentityDimension.TENANT)
+        if user_first
+        else (IdentityDimension.AGENT, IdentityDimension.USER, IdentityDimension.TENANT)
+    )
+    return tuple(singles[dimension] for dimension in order if dimension in singles)
+
+
+def _bind_authenticated_reviewer(args: dict) -> None:
+    """Bind Dream review provenance to the authenticated caller identity.
+
+    A supplied reviewer naming another identity fails closed instead of being
+    silently overwritten, so an ``admin_review`` grant cannot write an approval
+    attributed to someone else. An omitted reviewer records the authenticated
+    identity. A single-owner runtime that binds no trusted identity has no
+    identity to compare against and keeps the supplied label unchanged.
+    """
+    requested = args.get("reviewer")
+    if isinstance(requested, str):
+        requested = requested.strip()
+    if not requested:
+        requested = None
+    identity = current_trusted_identity()
+    if identity is None:
+        if requested is None:
+            raise ValueError("reviewer is required when no trusted identity is bound")
+        args["reviewer"] = requested
+        return
+    labels = _authenticated_reviewer_labels(identity)
+    if not labels:
+        raise ConfigurationError("trusted caller identity does not resolve one reviewer identity")
+    if requested is None:
+        args["reviewer"] = labels[0]
+        return
+    normalized = normalize_identifier(str(requested))
+    if normalized not in labels:
+        raise ValueError("reviewer does not match the authenticated caller identity")
+    args["reviewer"] = normalized
 
 
 def _cognition_path(runtime):  # noqa: ANN001, ANN202
