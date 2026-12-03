@@ -18,7 +18,7 @@ everyday tool use. Specifications define normative contracts without replacing t
 | Understand a normative contract | [specs/](../specs/) via the [Plan roadmap](../PLAN.md#cognitive-roadmap) — e.g. [Memory Lifecycle](../specs/MEMORY_LIFECYCLE.md), [Tool Contract](../specs/TOOL_CONTRACT.md) |
 | Understand a past migration or release | [history/](history/README.md) |
 
-Current docs were reconciled against the source on 2026-10-09. Specifications in `specs/`
+Current docs were reconciled against the source on 2026-12-03. Specifications in `specs/`
 are normative; this index and the guides explain them without replacing them.
 
 Release notes and historical snapshots retain past behavior. A historical file describes what was

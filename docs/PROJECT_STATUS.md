@@ -1,21 +1,23 @@
 # Project Status
 
-Snapshot: 2026-11-16, Asia/Saigon. This is dated evidence, not a live status endpoint.
+Snapshot: 2026-12-03, Asia/Saigon. This is dated evidence, not a live status endpoint.
 Use runtime health/readiness probes and the published GitHub release when making operational decisions.
 
-## 2026-11-16 Snapshot
+## 2026-12-03 Snapshot
 
-- The current release is live on all 5 services (single image, HEAD ef3437c, tree clean); release tags for the two latest releases pushed 2026-11-16.
-- Fix-all commits 0a39c43, 8bb7f1b, 0afe615, 89492df, 9bfa7bf, 04d9f0f; test suite 960 passed, 1 skipped.
-- F2 dream backlog fully drained 2026-11-15: queue pending 0, processed 1,365, audit decisions 5,371.
-- First nightly run on the current release fired 2026-11-15 23:50 UTC and enqueued 0 sessions — no new sessions were pending, so the cap of 5 sessions per night is not yet proven with live jobs.
+- Recall-scope defect fixed: scope is now bounded by the caller's authority grant instead of the trusted identity. Under the shipped single_owner + `CYBERBRAIN_TRUSTED_AGENT_ID` configuration, `memory_search` had returned `validation_error: salience candidates must share one authorized scope` for every query because recalled rows legitimately mix attribution labels.
+- Release state: the two preceding release tags exist, but both Release workflow runs failed on the documentation gate (absolute host paths in historical deployment evidence were treated as repo-relative references) and created no GitHub Release. The branch had also stayed 12 commits ahead of `origin/main`, so CI never ran on that work.
+- The current release also fixes the docs gate, gates release tags in CI, requires a tagged commit to be an ancestor of `origin/main`, fixes the integration dream-worker loopback bind, and unifies the Qdrant credential variable.
+- Suite: 966 passed, 1 skipped on Linux (deployment venv); ruff clean.
+- Runtime: all five services run the single current image; `/health` and `/ready` both 200.
+
 
 ## Source, Release & Runtime Identity
 
 | Layer | Observed state |
 | --- | --- |
 | Source package | Version authority is `cyberbrain/_version.py`; build metadata, CI, and tags derive from it |
-| Working checkout | Current release live; HEAD ef3437c, tree clean |
+| Working checkout | Current release live; tree clean, `main` pushed to `origin/main` |
 | Latest public release | See the repository's GitHub Releases page; do not trust a version literal copied into docs |
 | Production corpus | Validated schema-V2 cutover complete; V2 stage tooling remains canonical for future migrations |
 | Cognitive path | M3–M7 wired on the normal authenticated recall/store path; M6 fail-closed, M7 event-driven |
@@ -53,7 +55,7 @@ Global Workspace or additional broad cognitive architecture is not a completion 
 
 ## Documentation Scope
 
-Current guides are reconciled against the source on 2026-11-16. The [documentation index](README.md)
+Current guides are reconciled against the source on 2026-12-03. The [documentation index](README.md)
 provides task-oriented navigation; [Source Acceptance](SOURCE_ACCEPTANCE.md) defines the source gate
 and [Live Evaluation](LIVE_EVALUATION.md) defines post-deployment review. Historical snapshots in
 [history/](history/README.md) retain past behavior and are non-normative.
