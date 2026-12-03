@@ -74,12 +74,21 @@ class FakeRepository:
         return result[:limit]
 
     @staticmethod
+    def _lookup(payload, key):
+        value = payload
+        for part in key.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        return value
+
+    @staticmethod
     def _matches(payload, condition):
         if "should" in condition:
             return any(FakeRepository._matches(payload, child) for child in condition["should"])
         if "is_empty" in condition:
-            return payload.get(condition["is_empty"]["key"]) is None
-        return payload.get(condition["key"]) == condition["match"]["value"]
+            return FakeRepository._lookup(payload, condition["is_empty"]["key"]) is None
+        value = FakeRepository._lookup(payload, condition["key"])
+        match = condition["match"]
+        return value in match["any"] if "any" in match else value == match["value"]
 
     def scroll(
         self,
@@ -88,7 +97,18 @@ class FakeRepository:
         qdrant_filter: dict[str, Any] | None = None,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
-        return list(self.points.values())[:limit]
+        result = []
+        for point in self.points.values():
+            payload = point["payload"]
+            if qdrant_filter:
+                matches = all(
+                    self._matches(payload, condition)
+                    for condition in qdrant_filter.get("must", [])
+                )
+                if not matches:
+                    continue
+            result.append(point)
+        return result[:limit]
 
 
 def make_service(repo: FakeRepository) -> KnowledgeEvolutionService:
@@ -484,6 +504,84 @@ def test_context_split_labels_different_context_insert() -> None:
         point for point in repo.points.values() if point["payload"].get("status") == "active"
     ]
     assert len(active) == 2
+
+
+def _context_store(service: KnowledgeEvolutionService, content: str, context: dict[str, Any]):
+    return service.store(
+        content=content,
+        domain="ops",
+        topic="mcp",
+        entity_type="decision",
+        entity_name="provider_auth",
+        context=context,
+    )
+
+
+def _active_for_context(repo: FakeRepository, context: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        point
+        for point in repo.points.values()
+        if point["payload"].get("status") == "active"
+        and point["payload"].get("context") == context
+    ]
+
+
+def test_saturated_active_window_evolves_same_context_version() -> None:
+    repo = FakeRepository()
+    service = make_service(repo)
+    contexts = [{"os": f"platform-{index}"} for index in range(12)]
+    for index, context in enumerate(contexts):
+        result = _context_store(service, f"Guidance {index}.", context)
+        assert result.outcome in {EvolutionOutcome.INSERT_NEW, EvolutionOutcome.CONTEXT_SPLIT}
+        assert result.record.version == 1
+
+    target = contexts[-1]
+    before = _active_for_context(repo, target)
+    assert len(before) == 1
+    # The similarity window holds only ten of the twelve active versions, so
+    # the target context is outside it. The store must still find its
+    # predecessor instead of inserting a second active record for that scope.
+    assert len(repo.points) == 12
+
+    evolved = _context_store(service, "Guidance 11 updated.", target)
+
+    assert evolved.outcome == EvolutionOutcome.EVOLVE
+    assert evolved.record.version == 2
+    assert evolved.previous_id == UUID(before[0]["id"])
+    after = _active_for_context(repo, target)
+    assert len(after) == 1
+    assert after[0]["payload"]["content"] == "Guidance 11 updated."
+    assert repo.points[UUID(before[0]["id"])]["payload"]["status"] == "superseded"
+    active = [point for point in repo.points.values() if point["payload"].get("status") == "active"]
+    assert len(active) == 12
+
+    # The exact-retry path must stay a no-op even while the window is saturated.
+    retried = _context_store(service, "Guidance 11 updated.", target)
+    assert retried.outcome == EvolutionOutcome.NO_CHANGE
+    assert retried.record.id == evolved.record.id
+    assert len(repo.points) == 13
+
+
+def test_unprovable_active_partition_fails_closed(monkeypatch) -> None:
+    repo = FakeRepository()
+    service = make_service(repo)
+    # Structured context values cannot narrow a storage filter, so the
+    # uniqueness scan spans every active version of the identity.
+    contexts = [{"deployment": {"cell": f"cell-{index}"}} for index in range(12)]
+    for index, context in enumerate(contexts):
+        result = _context_store(service, f"Guidance {index}.", context)
+        assert result.record.version == 1
+
+    monkeypatch.setattr("cyberbrain.knowledge.evolution._UNIQUENESS_SCAN_LIMIT", 4)
+    target = contexts[-1]
+
+    with pytest.raises(ConflictError, match="uniqueness is not provable"):
+        _context_store(service, "Guidance 11 updated.", target)
+
+    same_context = _active_for_context(repo, target)
+    assert len(same_context) == 1
+    assert same_context[0]["payload"]["content"] == "Guidance 11."
+    assert len(repo.points) == 12
 
 
 def test_rejected_store_writes_nothing() -> None:

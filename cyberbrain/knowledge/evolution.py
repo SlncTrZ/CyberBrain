@@ -47,6 +47,14 @@ _MAX_IDENTITY_LOCKS = 1024
 _PENDING = "pending_activation"
 _COMMITTED = "committed"
 _ABORTED = "aborted"
+# Similarity window used to locate the active version for one identity and
+# context scope. A window that comes back full proves nothing about rows
+# outside it: ``context_split`` legitimately keeps more active versions than
+# the window holds. Such a saturated window is therefore resolved with a
+# bounded scroll over the identity partition, and the store fails closed when
+# even that partition cannot be enumerated.
+_ACTIVE_VERSION_WINDOW = 10
+_UNIQUENESS_SCAN_LIMIT = 256
 
 
 class EvolutionOutcome(StrEnum):
@@ -428,7 +436,7 @@ class KnowledgeEvolutionService:
                 active = self._repository.search(
                     self._collection,
                     vector=lookup_vector,
-                    limit=10,
+                    limit=_ACTIVE_VERSION_WINDOW,
                     qdrant_filter=self._active_filter(
                         domain=domain,
                         topic=topic,
@@ -438,12 +446,35 @@ class KnowledgeEvolutionService:
                     ),
                 )
 
-                exact_context = [
-                    point
-                    for point in active
-                    if (point.get("payload") or {}).get("context", {}) == context_value
-                    and self._same_partition(point.get("payload") or {}, identity_values)
-                ]
+                exact_context = self._exact_context_points(
+                    active, context_value, identity_values
+                )
+                if len(active) >= _ACTIVE_VERSION_WINDOW:
+                    # The similarity window is saturated, so the same-context
+                    # active version may simply be outside it. Deciding "no
+                    # previous version" from that window would insert a
+                    # second active record beside the existing one; resolve
+                    # the predecessor from the identity partition instead.
+                    partition = self._repository.scroll(
+                        self._collection,
+                        qdrant_filter=self._active_partition_filter(
+                            domain=domain,
+                            topic=topic,
+                            entity_type=entity_type,
+                            entity_name=entity_name,
+                            context=context_value,
+                            identity_values=identity_values,
+                        ),
+                        limit=_UNIQUENESS_SCAN_LIMIT + 1,
+                    )
+                    if len(partition) > _UNIQUENESS_SCAN_LIMIT:
+                        raise ConflictError(
+                            "active version uniqueness is not provable for "
+                            "canonical entity identity"
+                        )
+                    exact_context = self._exact_context_points(
+                        partition, context_value, identity_values
+                    )
                 if len(exact_context) > 1:
                     raise ConflictError(
                         "multiple active versions exist for canonical entity identity"
@@ -720,6 +751,56 @@ class KnowledgeEvolutionService:
         payload = point.get("payload") or {}
         extensions = payload.get("extensions") or {}
         return extensions.get(_EVOLUTION_STATE_KEY)
+
+    def _exact_context_points(
+        self,
+        points: list[dict[str, Any]],
+        context: dict[str, Any],
+        identity_values: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        """Filter candidate points down to the exact context-scoped version.
+
+        Context equality is always verified here: any narrowed repository
+        filter used before this step is only a superset (structured context
+        values cannot narrow a Qdrant filter safely).
+        """
+        return [
+            point
+            for point in points
+            if (point.get("payload") or {}).get("context", {}) == context
+            and self._same_partition(point.get("payload") or {}, identity_values)
+        ]
+
+    def _active_partition_filter(
+        self,
+        *,
+        domain: str,
+        topic: str,
+        entity_type: str,
+        entity_name: str,
+        context: dict[str, Any],
+        identity_values: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Active-version filter narrowed by scalar context values.
+
+        Only scalar context values narrow the filter. A value Qdrant cannot
+        match exactly (object/array) is skipped so the partition scan stays a
+        strict superset of the exact context scope; callers must still verify
+        exact context equality.
+        """
+        qdrant_filter = self._active_filter(
+            domain=domain,
+            topic=topic,
+            entity_type=entity_type,
+            entity_name=entity_name,
+            identity_values=identity_values,
+        )
+        for key, value in sorted((context or {}).items()):
+            if isinstance(value, (bool, int, str)):
+                qdrant_filter["must"].append(
+                    {"key": f"context.{key}", "match": {"value": value}}
+                )
+        return qdrant_filter
 
     @staticmethod
     def _same_partition(payload: dict[str, Any], identity_values: dict[str, Any]) -> bool:
