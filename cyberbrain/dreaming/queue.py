@@ -25,6 +25,38 @@ from cyberbrain.tenancy.enforcement import TenancyOperation
 from cyberbrain.tenancy.models import OperationClass
 from cyberbrain.tenancy.runtime import enforce_operation
 
+# Job status vocabulary. `processed` is the normal completion state and the
+# only state the nightly scheduler may revive with new evidence.
+PROCESSED_STATUS = "processed"
+# Terminal, inspectable state for a processed job that used up its requeue
+# budget. It leaves the eligible set (so it stops consuming scarce nightly
+# slots) but keeps its topics, attempt history and last_error, and an explicit
+# operator `dream_enqueue` can still revive it.
+REQUEUE_EXHAUSTED_STATUS = "requeue_exhausted"
+MANUAL_REVIVABLE_STATUSES = (PROCESSED_STATUS, REQUEUE_EXHAUSTED_STATUS)
+_REVIVABLE_SQL = ", ".join(f"'{value}'" for value in MANUAL_REVIVABLE_STATUSES)
+
+# An explicit operator enqueue revives a processed/exhausted job in place:
+# scheduling state is reset so the session can be dreamed again, while the
+# requeue counter (audit trail of automatic re-dreams) is preserved.
+_ENQUEUE_SQL = f"""
+    INSERT INTO dream_jobs (
+        session_id, topics_json, status, attempt_count, created_at, updated_at,
+        authority_json, scope_key
+    ) VALUES (?, ?, 'pending', 0, ?, ?, ?, ?)
+    ON CONFLICT(session_id, scope_key) DO UPDATE SET
+        topics_json=excluded.topics_json,
+        updated_at=excluded.updated_at,
+        status=CASE WHEN dream_jobs.status IN ({_REVIVABLE_SQL})
+            THEN 'pending' ELSE dream_jobs.status END,
+        attempt_count=CASE WHEN dream_jobs.status IN ({_REVIVABLE_SQL})
+            THEN 0 ELSE dream_jobs.attempt_count END,
+        available_at=CASE WHEN dream_jobs.status IN ({_REVIVABLE_SQL})
+            THEN 0 ELSE dream_jobs.available_at END,
+        last_error=CASE WHEN dream_jobs.status IN ({_REVIVABLE_SQL})
+            THEN NULL ELSE dream_jobs.last_error END
+"""
+
 
 @dataclass(frozen=True)
 class DreamJob:
@@ -120,15 +152,7 @@ class DreamQueue:
         now = datetime.now(UTC).isoformat()
         with self._connect() as connection:
             connection.execute(
-                """
-                INSERT INTO dream_jobs (
-                    session_id, topics_json, status, attempt_count, created_at, updated_at,
-                    authority_json, scope_key
-                ) VALUES (?, ?, 'pending', 0, ?, ?, ?, ?)
-                ON CONFLICT(session_id, scope_key) DO UPDATE SET
-                    topics_json=excluded.topics_json,
-                    updated_at=excluded.updated_at
-                """,
+                _ENQUEUE_SQL,
                 (session_id, json.dumps(topics, ensure_ascii=False), now, now, snapshot, key),
             )
         return self.get_by_session(session_id, authority_json=snapshot)
@@ -144,7 +168,10 @@ class DreamQueue:
         """Atomically schedule new pending evidence for a completed scoped job.
 
         Returns False (never raises) when the job is missing, out of scope,
-        not processed, or already requeued MAX_REQUEUE_COUNT times.
+        not processed, or already requeued MAX_REQUEUE_COUNT times. Reaching
+        the cap also moves the job to REQUEUE_EXHAUSTED_STATUS so it stops
+        competing for nightly scheduler slots while staying inspectable; an
+        explicit operator enqueue can still revive it.
         """
         restore_authority(authority_json)
         enforce_operation(TenancyOperation.MEMORY_WRITE, {"session_id": session_id})
@@ -157,7 +184,7 @@ class DreamQueue:
                 "reason": "scope_mismatch_or_missing",
             }, ensure_ascii=False), flush=True)
             return False
-        if job.status != "processed":
+        if job.status != PROCESSED_STATUS:
             print(json.dumps({
                 "event": "dream_requeue_refused",
                 "session_id": session_id,
@@ -166,11 +193,13 @@ class DreamQueue:
             }, ensure_ascii=False), flush=True)
             return False
         if job.requeue_count >= self.MAX_REQUEUE_COUNT:
+            self._exhaust_requeue(session_id, authority_json=authority_json)
             print(json.dumps({
                 "event": "dream_requeue_refused",
                 "session_id": session_id,
                 "reason": "requeue_cap_reached",
                 "requeue_count": job.requeue_count,
+                "terminal_status": REQUEUE_EXHAUSTED_STATUS,
             }, ensure_ascii=False), flush=True)
             return False
         now = datetime.now(UTC).isoformat()
@@ -194,6 +223,34 @@ class DreamQueue:
             }, ensure_ascii=False), flush=True)
             return False
         return True
+
+    def _exhaust_requeue(self, session_id: str, *, authority_json: str) -> bool:
+        """Move a capped processed job to its terminal status atomically.
+
+        Single conditional UPDATE: a concurrent requeue either wins the
+        processed->pending transition or this one wins processed->exhausted;
+        both cannot apply, so the cap invariant holds without a lock.
+        """
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as connection:
+            result = connection.execute(
+                """
+                UPDATE dream_jobs
+                SET status=?, last_error=?, updated_at=?
+                WHERE session_id=? AND scope_key=? AND status='processed'
+                    AND requeue_count >= ?
+                """,
+                (
+                    REQUEUE_EXHAUSTED_STATUS,
+                    "requeue_cap_reached: "
+                    f"{self.MAX_REQUEUE_COUNT} automatic requeues already used",
+                    now,
+                    session_id,
+                    identity_key(authority_json),
+                    self.MAX_REQUEUE_COUNT,
+                ),
+            )
+        return result.rowcount == 1
 
     def get_by_session(
         self, session_id: str, *, authority_json: str | None = None,

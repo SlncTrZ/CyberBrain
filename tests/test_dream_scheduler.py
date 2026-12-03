@@ -237,10 +237,63 @@ def test_scheduler_refuses_requeue_after_three_requeues(tmp_path, monkeypatch):
     assert scheduler.run_once()["enqueued_sessions"] == 1
     assert queue.get_by_session("resumed").requeue_count == 3
     _mark_processed(queue, "resumed")
-    assert scheduler.run_once()["enqueued_sessions"] == 0
+    capped = scheduler.run_once()
+    assert capped["enqueued_sessions"] == 0
+    # A refused requeue must not burn the night's slot.
+    assert capped["selected_sessions"] == 0
     job = queue.get_by_session("resumed")
-    assert job.status == "processed"
+    # The capped job leaves the eligible set as an explicit terminal status
+    # instead of staying 'processed' and being retried every night.
+    assert job.status == "requeue_exhausted"
     assert job.requeue_count == 3
+    assert job.last_error is not None
+    assert "requeue_cap_reached" in job.last_error
+    # Terminal jobs are inspectable but no longer eligible.
+    final = scheduler.run_once()
+    assert final["enqueued_sessions"] == 0
+    assert final["eligible_sessions"] == 0
+    assert final["skipped_existing_jobs"] == 1
+
+
+def test_scheduler_cap_reached_session_does_not_starve_fresh_session(tmp_path, monkeypatch):
+    old = (datetime.now(UTC) - timedelta(hours=5)).isoformat()
+    monkeypatch.setattr(
+        scheduler,
+        "qdrant_scroll_pending",
+        lambda: [
+            {"payload": {"session_id": "capped", "event_time": old}},
+            {
+                "payload": {
+                    "session_id": "fresh",
+                    "event_time": (datetime.now(UTC) - timedelta(hours=2)).isoformat(),
+                }
+            },
+        ],
+    )
+    queue_path = tmp_path / "queue.sqlite"
+    monkeypatch.setenv("CYBERBRAIN_DREAM_QUEUE_DB", str(queue_path))
+    monkeypatch.setenv("CYBERBRAIN_DREAM_SCHEDULER_MAX_JOBS", "1")
+    queue = scheduler.DreamQueue(queue_path)
+    job = queue.enqueue("capped", ["old-topic"])
+    for _ in range(scheduler.DreamQueue.MAX_REQUEUE_COUNT):
+        assert queue.mark_processing(job.id) is True
+        queue.mark_processed(job.id)
+        assert (
+            queue.requeue_processed("capped", ["old-topic"], authority_json=job.authority_json)
+            is True
+        )
+    assert queue.mark_processing(job.id) is True
+    queue.mark_processed(job.id)
+
+    # "capped" sorts first (oldest evidence) and refuses its requeue; the slot
+    # must go to "fresh" instead of being consumed by the refusal.
+    summary = scheduler.run_once()
+
+    assert summary["enqueued_sessions"] == 1
+    assert summary["selected_sessions"] == 1
+    assert summary["deferred_capacity"] == 0
+    assert queue.get_by_session("capped").status == "requeue_exhausted"
+    assert queue.get_by_session("fresh").status == "pending"
 
 
 def test_scheduler_requeue_scope_mismatch_returns_false(tmp_path):

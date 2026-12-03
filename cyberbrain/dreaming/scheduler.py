@@ -15,7 +15,7 @@ from typing import Any
 
 from cyberbrain.core.settings import Settings
 from cyberbrain.dreaming.heartbeat import heartbeat_status, write_heartbeat
-from cyberbrain.dreaming.queue import DreamQueue
+from cyberbrain.dreaming.queue import PROCESSED_STATUS, DreamQueue
 from cyberbrain.tenancy import (
     DeploymentMode,
     IdentityScope,
@@ -252,7 +252,10 @@ def run_once(*, dry_run: bool = False) -> dict[str, Any]:
                 "error": type(exc).__name__,
             }, ensure_ascii=False), flush=True)
             continue
-        if existing is not None and existing.status != "processed":
+        if existing is not None and existing.status != PROCESSED_STATUS:
+            # pending/processing/failed jobs and the requeue-exhausted
+            # terminal status are never revivable here, so they must not take
+            # one of the scarce nightly slots.
             skipped_existing += 1
             continue
 
@@ -260,7 +263,6 @@ def run_once(*, dry_run: bool = False) -> dict[str, Any]:
         if selected >= enqueue_limit:
             deferred_capacity += 1
             continue
-        selected += 1
         topics = top_values(candidate.topics, topic_limit)
         projects = top_values(candidate.projects, 3)
         event = {
@@ -273,24 +275,32 @@ def run_once(*, dry_run: bool = False) -> dict[str, Any]:
             "dry_run": dry_run,
         }
         print(json.dumps(event, ensure_ascii=False), flush=True)
-        if not dry_run:
-            try:
-                if existing is None:
-                    queue.enqueue(session_id, topics, authority_json=candidate.authority_json)
-                    enqueued += 1
-                elif candidate.authority_json is not None:
-                    if queue.requeue_processed(
-                        session_id, topics, authority_json=candidate.authority_json,
-                    ):
-                        enqueued += 1
-            except Exception as exc:
-                # One bad session must not abort the night: log and move on.
-                print(json.dumps({
-                    "event": "dream_scheduler_enqueue_failed",
-                    "session_id": session_id,
-                    "error": type(exc).__name__,
-                }, ensure_ascii=False), flush=True)
+        if dry_run:
+            selected += 1
+            continue
+        try:
+            if existing is None:
+                queue.enqueue(session_id, topics, authority_json=candidate.authority_json)
+            elif candidate.authority_json is not None:
+                if not queue.requeue_processed(
+                    session_id, topics, authority_json=candidate.authority_json,
+                ):
+                    # Refused (requeue cap, scope mismatch or a lost race):
+                    # do not consume a slot that another session can use.
+                    continue
+            else:
+                # No scoped authority to requeue with; leave the slot free.
                 continue
+        except Exception as exc:
+            # One bad session must not abort the night: log and move on.
+            print(json.dumps({
+                "event": "dream_scheduler_enqueue_failed",
+                "session_id": session_id,
+                "error": type(exc).__name__,
+            }, ensure_ascii=False), flush=True)
+            continue
+        selected += 1
+        enqueued += 1
 
     summary = {
         "event": "dream_scheduler_summary",
