@@ -1,7 +1,19 @@
 # Project Status
 
-Snapshot: 2026-12-03, Asia/Saigon. This is dated evidence, not a live status endpoint.
+Snapshot: 2026-12-09 (latest), Asia/Saigon. Earlier dated snapshots are retained below.
+This is dated evidence, not a live status endpoint.
 Use runtime health/readiness probes and the published GitHub release when making operational decisions.
+
+## 2026-12-09 Snapshot
+
+- Release 0.4.6 shipped and deployed: OAuth 2.1 + PKCE connector support (off by default), Dream crash-resume stage checkpoints, and the embedding drift guard with staged re-embedding tooling.
+- Live deployment runs a single `cyberbrain:0.4.6` image across the API, Dream worker, Dream scheduler, route service, and reasoner; `/health` and `/ready` return 200; OAuth metadata is 404 because the feature is disabled there.
+- Dream reasoning had been dead since 2026-11-26: the mounted 9router credential was invalid, the route models pointed at a provider without active credentials, and the local fallback model had never been pulled. A dedicated key was issued through the 9router API, routes were repointed to verified models, the fallback model was pulled, and a canary job completed end to end.
+- Backup coverage now exists: a manifest-verified bundle (two canonical collection snapshots plus operational SQLite state), nightly at 02:17 host time, 7-day local retention, best-effort off-host copy. Restore was rehearsed on an isolated Qdrant instance; 15 seconds and exact count convergence.
+- The two leftover `*_v2_stage` collections were snapshotted and retired, so the deployment again holds exactly the two canonical collections.
+- Reason-inbox retirement ran for provably final runs: 1,343 retired with tombstones, 9,188 stale task rows removed. Non-finalizable runs remain inspectable by design.
+- Re-dream of the 118 dead-letter sessions (2,044 Episodes) is running in bounded waves with an automatic stop on regression; counts converge in the deployment log.
+- Suite on Linux: CI is the acceptance runner for this tag (Ruff, full tests, package build, version authority, Compose validation, image build); Windows-only local runs cannot execute the POSIX advisory-lock tests.
 
 ## 2026-12-03 Snapshot
 
