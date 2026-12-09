@@ -289,7 +289,6 @@ def create_app(
             refresh_token_ttl_seconds=settings.oauth_refresh_token_ttl_seconds,
             registry=registry,
             single_owner_token=settings.mcp_auth_token,
-            deployment_mode=settings.deployment_mode,
         )
         oauth_routes = build_oauth_routes(
             oauth_provider,

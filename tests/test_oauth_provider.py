@@ -348,3 +348,49 @@ def test_credential_gate_binds_a_registry_principal_not_a_new_identity(
     assert '"mode":"agent_ready"' in authority_json
     # The static single-owner token is not a registry credential.
     assert gate.resolve(_OWNER_TOKEN) is None
+
+def test_registry_deployment_builds_provider_without_a_single_owner_authority(
+    tmp_path, monkeypatch,
+) -> None:
+    """agent_ready/multi_user must not need the single-owner fallback.
+
+    Building that fallback unconditionally raised at startup for every
+    registry-backed deployment, because those profiles require identity scope.
+    """
+    monkeypatch.setenv("OAUTH_TEST_AGENT_CREDENTIAL", "agent-a-credential-" + "b" * 32)
+    registry_file = tmp_path / "principals.json"
+    registry_file.write_text(
+        """
+        {
+          "schema": 1,
+          "principals": [
+            {
+              "principal_id": "agent_a",
+              "credential_env": "OAUTH_TEST_AGENT_CREDENTIAL",
+              "scope": {"agent": "agent_a"},
+              "operations": ["read", "write"]
+            }
+          ]
+        }
+        """,
+        encoding="utf-8",
+    )
+    from cyberbrain.tenancy.auth import DeploymentMode
+    from cyberbrain.tenancy.principals import PrincipalRegistry
+
+    registry = PrincipalRegistry.load(registry_file, mode=DeploymentMode.AGENT_READY)
+    provider = oauth_module.build_oauth_provider(
+        store_path=str(tmp_path / "oauth.sqlite"),
+        issuer_url="http://localhost:8767",
+        signing_key=b"k" * 32,
+        code_ttl_seconds=60,
+        access_token_ttl_seconds=600,
+        refresh_token_ttl_seconds=3600,
+        registry=registry,
+        single_owner_token=None,
+    )
+
+    resolved = provider.resolve_credential("agent-a-credential-" + "b" * 32)
+    assert resolved is not None
+    assert resolved[0] == "agent_a"
+    assert provider.resolve_credential(_OWNER_TOKEN) is None

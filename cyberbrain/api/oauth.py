@@ -793,31 +793,39 @@ def build_oauth_routes(
 def build_oauth_provider(
     *,
     store_path: str,
-        issuer_url: str,
-        signing_key: bytes,
-        code_ttl_seconds: int,
-        access_token_ttl_seconds: int,
-        refresh_token_ttl_seconds: int,
-        registry: PrincipalRegistry | None,
-        single_owner_token: str | None,
-        deployment_mode: DeploymentMode,
-    ) -> CyberBrainOAuthProvider:
-        single_owner_authority = authority_for_authenticated_scope(
-            deployment_mode, scope=IdentityScope(), operations=frozenset(OperationClass),
+    issuer_url: str,
+    signing_key: bytes,
+    code_ttl_seconds: int,
+    access_token_ttl_seconds: int,
+    refresh_token_ttl_seconds: int,
+    registry: PrincipalRegistry | None,
+    single_owner_token: str | None,
+) -> CyberBrainOAuthProvider:
+    # The single-owner authority is only a fallback for deployments without a
+    # principal registry. Building it under another deployment mode would raise
+    # at startup even though the registry path would never use it.
+    single_owner_authority = (
+        authority_for_authenticated_scope(
+            DeploymentMode.SINGLE_OWNER,
+            scope=IdentityScope(),
+            operations=frozenset(OperationClass),
         )
-        gate = OAuthCredentialGate(
-            registry=registry,
-            single_owner_token=single_owner_token,
-            single_owner_authority=single_owner_authority,
-        )
-        store = OAuthStore(store_path)
-        store.prune()
-        return CyberBrainOAuthProvider(
-            store=store,
-            gate=gate,
-            issuer_url=issuer_url,
-            signing_key=signing_key,
-            code_ttl_seconds=code_ttl_seconds,
-            access_token_ttl_seconds=access_token_ttl_seconds,
-            refresh_token_ttl_seconds=refresh_token_ttl_seconds,
-        )
+        if registry is None
+        else None
+    )
+    gate = OAuthCredentialGate(
+        registry=registry,
+        single_owner_token=single_owner_token,
+        single_owner_authority=single_owner_authority,
+    )
+    store = OAuthStore(store_path)
+    store.prune()
+    return CyberBrainOAuthProvider(
+        store=store,
+        gate=gate,
+        issuer_url=issuer_url,
+        signing_key=signing_key,
+        code_ttl_seconds=code_ttl_seconds,
+        access_token_ttl_seconds=access_token_ttl_seconds,
+        refresh_token_ttl_seconds=refresh_token_ttl_seconds,
+    )
