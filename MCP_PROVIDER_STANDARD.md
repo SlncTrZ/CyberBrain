@@ -77,6 +77,20 @@ X-API-Key: <token>
 
 When multiple authentication forms are supported, they MUST resolve through one internal authorization layer rather than separate business logic paths.
 
+### 4.2b Optional OAuth authorization server
+
+A browser-facing provider MAY host an OAuth 2.1 + PKCE authorization server so
+connectors can connect without pasting a token. When it does:
+
+- the authorization step MUST accept an already-issued provider credential; it
+  MUST NOT introduce a parallel identity store;
+- the issued token MUST carry that credential's authority and identity scope,
+  and resolve through the same authorization layer as bearer/`X-API-Key`;
+- PKCE `S256` is required, codes are single-use and short-lived, and refresh
+  tokens rotate on use;
+- only digests may be persisted for codes and tokens;
+- a token minted under another deployment profile MUST be refused.
+
 ### 4.3 Credential source
 
 Credentials MUST come from deployment-managed secret sources such as:

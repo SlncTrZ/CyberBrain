@@ -21,6 +21,8 @@ def run_worker(settings: Settings) -> None:
     runtime = build_dream_worker_runtime(settings)
     try:
         runtime.queue.recover_processing(max_attempts=settings.dream_worker_max_attempts)
+        # Checkpoints for terminal jobs are dead weight; keep only resumable ones.
+        runtime.queue.prune_stages()
 
         while not _STOP:
             result = runtime.worker.process_next()

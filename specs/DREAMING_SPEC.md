@@ -43,6 +43,28 @@ Ordinary Episodic writes enter the Dream lifecycle as `dream_status=pending`. Cy
 
 The scheduler and worker are part of CyberBrain's post-storage cognition boundary. Client agents may produce Episodes, but they do not own queueing, reasoning orchestration, evidence gates, promotion, or Knowledge writeback.
 
+## Crash resume
+
+A worker that dies mid-run leaves the job claimed. Requeueing that job MUST continue the same run instead of starting a new one:
+
+```text
+claim → load episodes
+  → no checkpoint: prepare request → persist snapshot (stage=planned)
+  → checkpoint: parse the stored snapshot (never re-retrieve)
+  → reason over the snapshot request_id (stable task IDs)
+  → gate → persist run identity (stage=evaluated)
+  → writeback → mark Episodes processed → mark job processed → drop checkpoint
+```
+
+Required behavior:
+
+1. The reasoning request is persisted before the expensive stage. A retry reasons over the snapshot, so reason-task IDs stay stable and the inbox's completed tasks are reused rather than re-spent.
+2. The audit run identity derives deterministically from the request ID. A retry extends the same `dream_runs` row; it never creates a second one for the same request.
+3. Writeback stays idempotent: identical content resolves to `NO_CHANGE` in Knowledge Evolution, and per-candidate write records are keyed by `(dream_run_id, candidate_index)`.
+4. Only evidence present in the snapshot may be marked processed or failed. Episodes stored after the snapshot stay `pending` for a later run; they were never reasoned over.
+5. A checkpoint whose stage vocabulary is unknown fails closed. Restarting silently would re-spend the whole run.
+6. Checkpoints are dropped when the job reaches a terminal state (`processed`, `failed`, `requeue_exhausted`) and are pruned at worker start.
+
 ## Default multipass orchestration
 
 The default Dreaming Reasoner strategy is multipass. A single large prompt over raw evidence is not the canonical path.

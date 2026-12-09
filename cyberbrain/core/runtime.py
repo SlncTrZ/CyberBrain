@@ -10,6 +10,7 @@ from cyberbrain.cognition.runtime_path import CognitiveRuntimePath
 from cyberbrain.core.metrics import MetricsRegistry
 from cyberbrain.core.settings import Settings
 from cyberbrain.embedding.base import EmbeddingProvider
+from cyberbrain.embedding.drift import assert_embedding_versions
 from cyberbrain.embedding.ollama import OllamaEmbeddingProvider
 from cyberbrain.knowledge.evolution import KnowledgeEvolutionService
 from cyberbrain.knowledge.search import KnowledgeSearchService
@@ -82,6 +83,13 @@ def build_runtime(settings: Settings) -> RuntimeServices:
         settings.episodic_collection,
         vector_size=settings.embedding_dimension,
     )
+    if settings.embedding_drift_guard_enabled:
+        assert_embedding_versions(
+            repository,
+            (settings.knowledge_collection, settings.episodic_collection),
+            expected_version=settings.embedding_version,
+            sample_limit=settings.embedding_drift_guard_sample,
+        )
 
     knowledge_evolution = KnowledgeEvolutionService(
         repository=repository,

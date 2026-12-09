@@ -146,3 +146,20 @@ def test_run_level_reasoner_registers_valid_empty_run(tmp_path) -> None:
     assert result.candidates == []
     assert fallback.calls == []
     assert inbox.run_ready("empty-run") is True
+
+
+def test_repeated_reasoning_with_the_same_request_reuses_completed_tasks(tmp_path) -> None:
+    """Resume path: the inbox, not the LLM route, pays for a second attempt."""
+    inbox, fallback, multipass, reasoner = _build(tmp_path)
+    request = _request()
+    expected_tasks = len(multipass.build_tasks(request))
+
+    first = reasoner.reason(request)
+    calls_after_first = list(fallback.calls)
+    assert len(calls_after_first) == expected_tasks
+
+    second = reasoner.reason(request)
+
+    assert fallback.calls == calls_after_first
+    assert second.candidates == first.candidates
+    assert len(inbox.run_tasks(request.request_id)) == expected_tasks

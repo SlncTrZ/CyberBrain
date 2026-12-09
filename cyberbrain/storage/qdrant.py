@@ -277,3 +277,38 @@ class QdrantRepository:
             f"/collections/{collection}/index?wait=true",
             json={"field_name": field, "field_schema": schema},
         )
+
+    def delete_collection(self, name: str) -> None:
+        response = self._send("DELETE", f"/collections/{name}")
+        if response.status_code == 404:
+            return
+        try:
+            response.raise_for_status()
+            data = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise StorageError(
+                f"Qdrant request failed: DELETE /collections/{name}: {exc}"
+            ) from exc
+        if data.get("status") != "ok":
+            raise StorageError(f"Qdrant operation failed: {data.get('status')!r}")
+
+    def upsert_many(
+        self,
+        collection: str,
+        points: list[tuple[UUID, list[float], dict[str, Any]]],
+    ) -> None:
+        """One bounded batch write; used by migration tooling, not the hot path."""
+        if not points:
+            return
+        if len(points) > 256:
+            raise ValueError("upsert_many accepts at most 256 points per call")
+        self._request(
+            "PUT",
+            f"/collections/{collection}/points?wait=true",
+            json={
+                "points": [
+                    {"id": str(point_id), "vector": vector, "payload": payload}
+                    for point_id, vector, payload in points
+                ]
+            },
+        )

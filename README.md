@@ -80,6 +80,8 @@ See [Current Runtime](docs/CURRENT_RUNTIME.md) for the source-level runtime cont
 
 CyberBrain exposes authenticated MCP Streamable HTTP at /mcp with provider-local tool names.
 
+An optional OAuth 2.1 + PKCE authorization server lets browser-based connectors (Claude Desktop custom connectors, Claude.ai) sign in instead of pasting a token. It wraps an existing CyberBrain credential and adds no second identity store; see [OAuth Connector](docs/OAUTH_CONNECTOR.md).
+
 [MCP_PROVIDER_STANDARD.md](MCP_PROVIDER_STANDARD.md) is the repository's reference integration standard for gateway-compatible provider behavior. Current tool behavior is documented in [TOOL_GUIDE.md](TOOL_GUIDE.md) and [specs/TOOL_CONTRACT.md](specs/TOOL_CONTRACT.md).
 
 Canonical `knowledge_search` and `memory_search` are compact-first: broad recall returns a bounded excerpt or existing summary, and one selected full record is fetched via `knowledge_get` / `memory_get`. Response projection never alters stored content, embeddings, ranking, provenance, or Dreaming evidence.

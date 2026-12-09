@@ -16,10 +16,10 @@ CyberBrain provides:
 
 - canonical Knowledge storage, retrieval, and evolution;
 - canonical Episodic Memory storage and retrieval;
-- evidence-grounded Dreaming with review/promotion gates;
-- authenticated MCP/API access;
+- evidence-grounded Dreaming with review/promotion gates and crash-resumable stage checkpoints;
+- authenticated MCP/API access, including an optional OAuth 2.1 + PKCE connector flow over the existing credential model;
 - provider-neutral Dream fallback routing;
-- backup, migration, and compatibility tooling;
+- backup, migration, staged re-embedding, and compatibility tooling;
 - active bounded M3–M7 server cognition over already-authorized recall/store events;
 - canonical schema-V2 metadata normalization plus staged migration/validation tooling.
 

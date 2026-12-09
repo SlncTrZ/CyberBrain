@@ -12,12 +12,12 @@ from cyberbrain.dreaming.reasoner import (
     DreamReasoner,
     DreamReasoningRequest,
     DreamReasoningResult,
-    EvidenceItem,
     MicroReasoner,
     ReasoningClaim,
     ReasoningTask,
     ReasoningTaskResult,
 )
+from cyberbrain.dreaming.request_codec import serialize_evidence, serialize_request
 
 
 class MCPFirstDreamReasoner(DreamReasoner):
@@ -89,21 +89,7 @@ class MCPFirstDreamReasoner(DreamReasoner):
 
     @staticmethod
     def _serialize_request(request: DreamReasoningRequest) -> dict[str, Any]:
-        return {
-            "request_id": request.request_id,
-            "session_id": request.session_id,
-            "focal_topics": list(request.focal_topics),
-            "session_start": request.session_start.isoformat(),
-            "session_end": request.session_end.isoformat(),
-            "instructions_version": request.instructions_version,
-            "evidence_by_topic": {
-                topic: [
-                    MCPFirstDreamReasoner._serialize_evidence(item)
-                    for item in evidence
-                ]
-                for topic, evidence in request.evidence_by_topic.items()
-            },
-        }
+        return serialize_request(request)
 
     @staticmethod
     def _serialize_task(task: ReasoningTask) -> dict[str, Any]:
@@ -113,21 +99,7 @@ class MCPFirstDreamReasoner(DreamReasoner):
             "topic": task.topic,
             "kind": task.kind.value,
             "instruction": task.instruction,
-            "evidence": [
-                MCPFirstDreamReasoner._serialize_evidence(item)
-                for item in task.evidence
-            ],
-        }
-
-    @staticmethod
-    def _serialize_evidence(item: EvidenceItem) -> dict[str, Any]:
-        return {
-            "id": item.id,
-            "record_type": item.record_type,
-            "content": item.content,
-            "score": item.score,
-            "event_time": item.event_time.isoformat() if item.event_time else None,
-            "metadata": dict(item.metadata),
+            "evidence": [serialize_evidence(item) for item in task.evidence],
         }
 
     @staticmethod

@@ -8,11 +8,13 @@ everyday tool use. Specifications define normative contracts without replacing t
 | Check source/release/runtime evidence | [Project Status](PROJECT_STATUS.md) |
 | Use the MCP tools | [Tool Guide](../TOOL_GUIDE.md) |
 | Run or configure the service | [Current Runtime](CURRENT_RUNTIME.md) |
+| Connect a browser MCP client | [OAuth Connector](OAUTH_CONNECTOR.md) |
 | Configure principals, quotas, backup | [Tenancy Operations](TENANCY_OPERATIONS.md) |
 | Configure Dream fallback routes | [Dreaming Routing](DREAMING_ROUTING.md) |
 | Pass the source gate | [Source Acceptance](SOURCE_ACCEPTANCE.md) |
 | Evaluate live effectiveness | [Live Evaluation](LIVE_EVALUATION.md) |
 | Migrate to schema V2 | [V2 Migration Runbook](V2_MIGRATION_RUNBOOK.md) |
+| Change the embedding model | [Re-embedding Runbook](REEMBED_RUNBOOK.md) |
 | Enable typed relations | [Relation Rollout](RELATION_ROLLOUT.md) |
 | Review priorities | [Plan](../PLAN.md) |
 | Understand a normative contract | [specs/](../specs/) via the [Plan roadmap](../PLAN.md#cognitive-roadmap) — e.g. [Memory Lifecycle](../specs/MEMORY_LIFECYCLE.md), [Tool Contract](../specs/TOOL_CONTRACT.md) |

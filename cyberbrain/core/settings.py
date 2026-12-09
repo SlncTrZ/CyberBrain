@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
 
+import hashlib
+import hmac
 import re
 from typing import cast
+from urllib.parse import urlparse
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -48,6 +51,11 @@ class Settings(BaseSettings):
     embedding_model: str = "nomic-embed-text"
     embedding_dimension: int = 768
     embedding_version: str = "nomic-embed-text@v1"
+    # Startup guard: a same-dimension model replacement leaves stored vectors
+    # in a different vector space while every query still succeeds. The guard
+    # samples both canonical collections and fails closed on a mismatch.
+    embedding_drift_guard_enabled: bool = True
+    embedding_drift_guard_sample: int = 256
     knowledge_search_score_threshold: float | None = 0.55
     memory_search_score_threshold: float | None = 0.55
     knowledge_retrieval_mode: str = "vector"
@@ -76,6 +84,20 @@ class Settings(BaseSettings):
     mcp_max_request_bytes: int = 2_097_152
     deployment_mode: DeploymentMode = DeploymentMode.SINGLE_OWNER
     trusted_agent_id: str | None = None
+
+    # OAuth 2.1 + PKCE authorization server for browser-based MCP connectors.
+    # Off by default: enabling it adds routes and a token store, but nothing in
+    # the existing bearer path changes. Identity is not invented here -- the
+    # login page accepts an existing principal credential (or the single-owner
+    # token), so one authority model still governs every caller.
+    oauth_enabled: bool = False
+    oauth_issuer_url: str | None = None
+    oauth_db: str = "/data/oauth.sqlite"
+    oauth_signing_key: str | None = Field(default=None, repr=False)
+    oauth_dynamic_client_registration: bool = True
+    oauth_code_ttl_seconds: int = 60
+    oauth_access_token_ttl_seconds: int = 3600
+    oauth_refresh_token_ttl_seconds: int = 2_592_000
 
     quota_db: str = "/data/quotas.sqlite"
     # Minimal single-owner defaults. Deliberately generous for one operator
@@ -191,8 +213,18 @@ class Settings(BaseSettings):
             from cyberbrain.tenancy.principals import PrincipalRegistry
 
             PrincipalRegistry.load(self.principal_registry_file, mode=self.deployment_mode)
+        if self.oauth_enabled:
+            self._validate_oauth()
         if self.embedding_dimension <= 0:
             raise ConfigurationError("embedding_dimension must be > 0")
+        from cyberbrain.embedding.drift import MAX_DRIFT_SAMPLE
+
+        if not 1 <= self.embedding_drift_guard_sample <= MAX_DRIFT_SAMPLE:
+            raise ConfigurationError(
+                f"embedding_drift_guard_sample must be between 1 and {MAX_DRIFT_SAMPLE}"
+            )
+        if not self.embedding_version.strip():
+            raise ConfigurationError("embedding_version must not be empty")
         for name, value in (
             ("knowledge_search_score_threshold", self.knowledge_search_score_threshold),
             ("memory_search_score_threshold", self.memory_search_score_threshold),
@@ -260,6 +292,60 @@ class Settings(BaseSettings):
                 "non-loopback address; set CYBERBRAIN_HOST to 127.0.0.1 (or ::1) "
                 "for unauthenticated local use"
             )
+
+    def _validate_oauth(self) -> None:
+        if not self.require_auth:
+            raise ConfigurationError("oauth requires authenticated MCP transport")
+        issuer = (self.oauth_issuer_url or "").strip().rstrip("/")
+        if not issuer:
+            raise ConfigurationError(
+                "CYBERBRAIN_OAUTH_ISSUER_URL is required when oauth is enabled"
+            )
+        parsed = urlparse(issuer)
+        if not parsed.hostname or parsed.query or parsed.fragment:
+            raise ConfigurationError(
+                "oauth issuer URL must be an absolute URL without query or fragment"
+            )
+        if parsed.scheme != "https" and parsed.hostname not in _LOOPBACK_HOSTS:
+            raise ConfigurationError(
+                "oauth issuer URL must use https (http is allowed for loopback only)"
+            )
+        if not 30 <= self.oauth_code_ttl_seconds <= 600:
+            raise ConfigurationError("oauth_code_ttl_seconds must be between 30 and 600")
+        if not 60 <= self.oauth_access_token_ttl_seconds <= 86_400:
+            raise ConfigurationError("oauth_access_token_ttl_seconds must be between 60 and 86400")
+        if not self.oauth_access_token_ttl_seconds < self.oauth_refresh_token_ttl_seconds:
+            raise ConfigurationError("oauth_refresh_token_ttl_seconds must exceed the access TTL")
+        if self.oauth_refresh_token_ttl_seconds > 31_536_000:
+            raise ConfigurationError("oauth_refresh_token_ttl_seconds must be at most 31536000")
+        explicit = (self.oauth_signing_key or "").strip()
+        if explicit and len(explicit) < 32:
+            raise ConfigurationError("CYBERBRAIN_OAUTH_SIGNING_KEY must be at least 32 characters")
+        if not explicit and not (self.mcp_auth_token or "").strip():
+            raise ConfigurationError(
+                "oauth requires CYBERBRAIN_OAUTH_SIGNING_KEY or CYBERBRAIN_MCP_AUTH_TOKEN"
+            )
+
+    def oauth_signing_key_material(self) -> bytes:
+        """HMAC key for the login hand-off blob.
+
+        An explicit key wins. Otherwise the key is derived from the static token
+        with domain separation, so enabling OAuth never requires storing a
+        second secret in the same file.
+        """
+        explicit = (self.oauth_signing_key or "").strip()
+        if explicit:
+            if len(explicit) < 32:
+                raise ConfigurationError(
+                    "CYBERBRAIN_OAUTH_SIGNING_KEY must be at least 32 characters"
+                )
+            return explicit.encode("utf-8")
+        token = (self.mcp_auth_token or "").strip()
+        if not token:
+            raise ConfigurationError(
+                "oauth requires CYBERBRAIN_OAUTH_SIGNING_KEY or CYBERBRAIN_MCP_AUTH_TOKEN"
+            )
+        return hmac.new(b"cyberbrain:oauth-signing", token.encode("utf-8"), hashlib.sha256).digest()
 
     def validate_dream_scheduler(self) -> None:
         """Validate the nightly Dream scheduler knobs.

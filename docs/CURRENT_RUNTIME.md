@@ -66,11 +66,19 @@ Ordinary `memory_store` writes create canonical Episodes defaulting to `dream_st
 
 The optional Docker Compose dreaming profile adds the provider-neutral fallback LLM route service, the Dream orchestration/worker, and the deterministic pending-session scheduler (nightly by default). The worker prepares the whole bounded run first, registers it atomically, and gives external MCP consumers one common run-level claim/submit window; only unfinished tasks continue to configured fallback routes. See [Dreaming Routing](DREAMING_ROUTING.md).
 
+A worker restart resumes the claimed job from its persisted stage checkpoint: the reasoning request snapshot, its stable task IDs, and the audit run identity are reused, so a crash never re-pays for completed micro-tasks or opens a second audit run. See [Dreaming Spec](../specs/DREAMING_SPEC.md#crash-resume).
+
 ## Configuration
 
 The runtime is configured through `CYBERBRAIN_`-prefixed environment variables (Pydantic Settings) and explicit route JSON for Dream fallback providers. Route files contain behavior only; credentials are referenced by environment-variable name and remain runtime-only.
 
 Search thresholds, Dream budgets, scheduler timing, provider/model order, timeouts, and retry/cooldown settings are runtime policy. They may change without altering canonical contracts.
+
+Embedding identity (`CYBERBRAIN_EMBEDDING_MODEL`, `_DIMENSION`, `_VERSION`) is not policy: it defines the one vector space a collection may hold. Vector-size mismatch already fails at collection ensure time; the same-dimension case is caught by the startup drift guard, which samples both canonical collections (`CYBERBRAIN_EMBEDDING_DRIFT_GUARD_SAMPLE`, default 256) and fails closed when a stored point records a different non-null `embedding_version`. Deployments that must serve while re-embedding can disable the guard explicitly (`CYBERBRAIN_EMBEDDING_DRIFT_GUARD_ENABLED=false`), at the cost of accepting mixed-space search. The supported way to change models is the staged migration in [Re-embedding Runbook](REEMBED_RUNBOOK.md): stage, independently validate, then cut over inside a write-control window.
+
+## MCP authentication
+
+`/mcp` accepts `Authorization: Bearer`, the optional `X-API-Key` compatibility header, and (when enabled) OAuth 2.1 access tokens issued by this server. All three resolve through one authorization layer: a credential's authority snapshot and identity scope decide what the call may do. OAuth adds a browser sign-in for connectors and is off by default; it stores only digests and accepts an existing CyberBrain credential rather than creating a second identity. See [OAuth Connector](OAUTH_CONNECTOR.md).
 
 ## Health and readiness
 

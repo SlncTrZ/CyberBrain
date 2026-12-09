@@ -53,6 +53,8 @@ When a candidate looks sensitive, reject or require explicit safe redaction rath
 
 MCP transport authentication answers who may call the provider.
 
+An optional OAuth 2.1 + PKCE authorization server can issue MCP access tokens for browser-based connectors. It is a credential wrapper, not a second authority path: the login page accepts an already-issued principal credential (or the single-owner token), and the issued token carries exactly that credential's authority snapshot and identity scope. Authorization codes are single-use and short-lived, refresh tokens rotate on use, every stored artifact is a SHA-256 digest, and registration rejects non-HTTPS redirect URIs (loopback excepted). A token minted under another deployment mode is refused. Enabling or disabling OAuth changes nothing about the existing bearer/`X-API-Key` behavior. See `docs/OAUTH_CONNECTOR.md`.
+
 Tool-level authorization/policy may additionally be enforced by SlncTrZ-MCP. CyberBrain must not self-expand gateway authority or bypass gateway policy.
 
 ### Tenancy/isolation source foundation

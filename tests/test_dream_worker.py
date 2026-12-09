@@ -53,19 +53,19 @@ class FakeEngine:
         self.fail = fail
         self.focal_topics: list[str] | None = None
 
-    def dry_run(
+    def prepare_request(
         self,
         episodes: list[EpisodeSnippet],
         *,
         session_id: str,
         topic_limit: int = 3,
         focal_topics: list[str] | None = None,
-    ) -> DreamDryRunResult:
+    ) -> DreamReasoningRequest:
         if self.fail:
             raise RuntimeError("reasoning failed")
         self.focal_topics = focal_topics
         now = datetime(2026, 9, 4, 1, 0, tzinfo=UTC)
-        request = DreamReasoningRequest(
+        return DreamReasoningRequest(
             request_id="req-worker",
             session_id=session_id,
             focal_topics=focal_topics or ["CyberBrain"],
@@ -84,6 +84,10 @@ class FakeEngine:
                 ]
             },
         )
+
+    def reason_prepared(self, request: DreamReasoningRequest) -> DreamDryRunResult:
+        if self.fail:
+            raise RuntimeError("reasoning failed")
         result = DreamReasoningResult(
             request_id=request.request_id,
             candidates=[

@@ -19,6 +19,8 @@ CURRENT_DOC_FILES = {
     "DREAMING_ROUTING.md",
     "V2_MIGRATION_RUNBOOK.md",
     "RELATION_ROLLOUT.md",
+    "OAUTH_CONNECTOR.md",
+    "REEMBED_RUNBOOK.md",
 }
 
 REFERENCE_PATTERN = re.compile(r"`([^`]+.(?:md|json|ya?ml))`")

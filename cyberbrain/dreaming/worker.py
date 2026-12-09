@@ -11,7 +11,19 @@ from cyberbrain.core.metrics import MetricsRegistry
 from cyberbrain.dreaming.engine import DreamingEngine
 from cyberbrain.dreaming.planner import EpisodeSnippet
 from cyberbrain.dreaming.promotion import DreamPromotionCoordinator
-from cyberbrain.dreaming.queue import DreamJob, DreamQueue
+from cyberbrain.dreaming.queue import (
+    DREAM_STAGE_EVALUATED,
+    DREAM_STAGE_PLANNED,
+    DreamJob,
+    DreamQueue,
+)
+from cyberbrain.dreaming.reasoner import DreamReasoningRequest
+from cyberbrain.dreaming.request_codec import (
+    dream_run_id_for_request,
+    evidence_digest,
+    parse_request,
+    request_snapshot_json,
+)
 from cyberbrain.dreaming.writeback import DreamWritebackCoordinator, DreamWriteResult
 from cyberbrain.schemas.models import DreamStatus
 from cyberbrain.tenancy.auth import DeploymentMode, current_authority
@@ -94,37 +106,65 @@ class DreamWorker:
             self._metrics.increment("dream_jobs_started_total")
         dream_run_id: str | None = None
         evidence_ids: set[str] = set()
+        snapshot_evidence_ids: set[str] = set()
         try:
             if self._quota_limiter is not None:
                 self._quota_limiter.reserve(
                     current_authority(), {QuotaResource.BACKGROUND_REASONING: 1},
                 )
+            stage = self._queue.get_stage(job.id)
             episodes = self._session_loader.load(job.session_id)
             evidence_ids = {episode.evidence_id for episode in episodes if episode.evidence_id}
-            dry_run = self._engine.dry_run(
-                episodes,
-                session_id=job.session_id,
-                focal_topics=job.topics or None,
-            )
+            if stage is None:
+                request = self._planned_request(job, episodes)
+            else:
+                # Resume the exact snapshot: the reason-task inbox caches
+                # results by task_id, and task IDs derive from request_id, so a
+                # rebuilt request would orphan completed work and re-spend it.
+                request = parse_request(stage.request_json)
+                if request.session_id != job.session_id:
+                    raise ValueError(
+                        "dream stage snapshot belongs to a different session; "
+                        "explicit repair required"
+                    )
+                if self._metrics is not None:
+                    self._metrics.increment("dream_jobs_resumed_total")
+            snapshot_evidence_ids = {
+                item.id for items in request.evidence_by_topic.values() for item in items
+            }
+            dry_run = self._engine.reason_prepared(request)
             evaluation = self._promotion.evaluate(
                 request=dry_run.request,
                 result=dry_run.result,
+                dream_run_id=dream_run_id_for_request(request.request_id),
             )
             dream_run_id = evaluation.dream_run.id
+            self._queue.save_stage(
+                job.id,
+                stage=DREAM_STAGE_EVALUATED,
+                request_id=request.request_id,
+                request_json=request_snapshot_json(request),
+                evidence_digest=evidence_digest(request),
+                dream_run_id=dream_run_id,
+            )
             writes = self._writeback.write_and_audit(
                 request=dry_run.request,
                 result=dry_run.result,
                 gate=evaluation.gate,
                 dream_run_id=dream_run_id,
             )
+            # Only evidence this run actually reasoned over is marked processed:
+            # Episodes stored after the snapshot was taken stay pending for the
+            # next run instead of being recorded as dreamed.
             self._session_loader.update_status(
                 job.session_id,
                 status=DreamStatus.PROCESSED,
                 dream_run_id=dream_run_id,
                 dreamed_at=datetime.now(UTC),
-                evidence_ids=evidence_ids,
+                evidence_ids=snapshot_evidence_ids,
             )
             self._queue.mark_processed(job.id)
+            self._queue.clear_stage(job.id)
             if self._metrics is not None:
                 self._metrics.increment("dream_jobs_processed_total")
                 self._metrics.increment("dream_write_results_total", len(writes))
@@ -155,6 +195,11 @@ class DreamWorker:
                 failed_ids = (
                     set(pending_ids) if pending_ids is not None else set(evidence_ids)
                 )
+                if snapshot_evidence_ids:
+                    # A resumed run can see Episodes stored after its snapshot;
+                    # those were never reasoned over, so a failed attempt must
+                    # not mark them failed either.
+                    failed_ids &= snapshot_evidence_ids
                 self._session_loader.update_status(
                     job.session_id,
                     status=DreamStatus.FAILED,
@@ -175,3 +220,21 @@ class DreamWorker:
                 writes=[],
                 error=str(exc),
             )
+
+    def _planned_request(
+        self, job: DreamJob, episodes: list[EpisodeSnippet],
+    ) -> DreamReasoningRequest:
+        """Build the run request once and checkpoint it before reasoning."""
+        request = self._engine.prepare_request(
+            episodes,
+            session_id=job.session_id,
+            focal_topics=job.topics or None,
+        )
+        self._queue.save_stage(
+            job.id,
+            stage=DREAM_STAGE_PLANNED,
+            request_id=request.request_id,
+            request_json=request_snapshot_json(request),
+            evidence_digest=evidence_digest(request),
+        )
+        return request

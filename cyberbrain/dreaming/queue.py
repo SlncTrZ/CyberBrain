@@ -72,6 +72,27 @@ class DreamJob:
     requeue_count: int = 0
 
 
+# Durable per-stage checkpoint for a claimed job. A worker crash leaves the job
+# row behind; without the checkpoint the retry would rebuild the reasoning
+# request from live retrieval, mint a new request_id, and orphan every task the
+# reason-task inbox had already completed. The stage row keeps the *snapshot*
+# and the run identity, so a retry continues instead of restarting.
+DREAM_STAGE_PLANNED = "planned"
+DREAM_STAGE_EVALUATED = "evaluated"
+DREAM_STAGE_VALUES = (DREAM_STAGE_PLANNED, DREAM_STAGE_EVALUATED)
+
+
+@dataclass(frozen=True)
+class DreamJobStage:
+    job_id: int
+    stage: str
+    request_id: str
+    dream_run_id: str | None
+    request_json: str
+    evidence_digest: str
+    updated_at: str
+
+
 class DreamQueue:
     def __init__(self, path: str | Path) -> None:
         self._path = str(path)
@@ -131,6 +152,20 @@ class DreamQueue:
                 connection.execute(
                     "ALTER TABLE dream_jobs ADD COLUMN requeue_count INTEGER NOT NULL DEFAULT 0"
                 )
+
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS dream_job_stages (
+                    job_id INTEGER PRIMARY KEY,
+                    stage TEXT NOT NULL,
+                    request_id TEXT NOT NULL,
+                    dream_run_id TEXT,
+                    request_json TEXT NOT NULL,
+                    evidence_digest TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
 
     def enqueue(
         self, session_id: str, topics: list[str], *, authority_json: str | None = None,
@@ -409,6 +444,93 @@ class DreamQueue:
                     (status, now, int(row["id"])),
                 )
         return len(rows)
+
+    def save_stage(
+        self,
+        job_id: int,
+        *,
+        stage: str,
+        request_id: str,
+        request_json: str,
+        evidence_digest: str,
+        dream_run_id: str | None = None,
+    ) -> None:
+        """Record or advance the job's durable stage checkpoint.
+
+        ``dream_run_id`` is sticky: a later save that omits it keeps the value
+        already recorded, because the run identity must not change on resume.
+        """
+        self.assert_visible(job_id)
+        if stage not in DREAM_STAGE_VALUES:
+            raise ValueError(f"unknown dream job stage: {stage!r}")
+        value = request_id.strip()
+        if not value:
+            raise ValueError("stage request_id must not be empty")
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO dream_job_stages (
+                    job_id, stage, request_id, dream_run_id, request_json,
+                    evidence_digest, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET
+                    stage=excluded.stage,
+                    request_id=excluded.request_id,
+                    dream_run_id=COALESCE(
+                        excluded.dream_run_id, dream_job_stages.dream_run_id
+                    ),
+                    request_json=excluded.request_json,
+                    evidence_digest=excluded.evidence_digest,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    job_id, stage, value, dream_run_id, request_json,
+                    evidence_digest, now,
+                ),
+            )
+
+    def get_stage(self, job_id: int) -> DreamJobStage | None:
+        self.assert_visible(job_id)
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM dream_job_stages WHERE job_id=?", (job_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        stage = str(row["stage"])
+        if stage not in DREAM_STAGE_VALUES:
+            # Fail closed: an unknown checkpoint cannot be resumed safely and
+            # silently restarting would re-spend the whole run.
+            raise ValueError(f"unknown dream job stage in storage: {stage!r}")
+        return DreamJobStage(
+            job_id=int(row["job_id"]),
+            stage=stage,
+            request_id=str(row["request_id"]),
+            dream_run_id=(
+                str(row["dream_run_id"]) if row["dream_run_id"] is not None else None
+            ),
+            request_json=str(row["request_json"]),
+            evidence_digest=str(row["evidence_digest"]),
+            updated_at=str(row["updated_at"]),
+        )
+
+    def clear_stage(self, job_id: int) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM dream_job_stages WHERE job_id=?", (job_id,))
+
+    def prune_stages(self) -> int:
+        """Drop checkpoints whose job is terminal; resumed ones are kept."""
+        with self._connect() as connection:
+            deleted = connection.execute(
+                """
+                DELETE FROM dream_job_stages WHERE job_id IN (
+                    SELECT id FROM dream_jobs
+                    WHERE status IN ('processed', 'failed', 'requeue_exhausted')
+                )
+                """
+            )
+        return int(deleted.rowcount or 0)
 
     def assert_visible(self, job_id: int) -> None:
         with self._connect() as connection:
