@@ -22,6 +22,8 @@ from cyberbrain.storage.qdrant import QdrantRepository
 
 
 def main() -> None:
+    # Migration tooling reads Qdrant/embedding settings only; the MCP runtime
+    # contract (auth token, quotas) is deliberately not required here.
     settings = Settings()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", action="append", required=True)

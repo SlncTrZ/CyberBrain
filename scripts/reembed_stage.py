@@ -26,8 +26,9 @@ from cyberbrain.storage.qdrant import QdrantRepository
 
 
 def main() -> None:
+    # Migration tooling reads Qdrant/embedding settings only; the MCP runtime
+    # contract (auth token, quotas) is deliberately not required here.
     settings = Settings()
-    settings.validate_runtime()
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -45,6 +46,18 @@ def main() -> None:
         settings.knowledge_collection,
         settings.episodic_collection,
     ]
+    if settings.embedding_dimension <= 0 or not settings.embedding_version.strip():
+        print(
+            json.dumps({
+                "status": "error",
+                "error": (
+                    "CYBERBRAIN_EMBEDDING_DIMENSION must be > 0 and "
+                    "CYBERBRAIN_EMBEDDING_VERSION must not be empty"
+                ),
+            }),
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
     embedding = OllamaEmbeddingProvider(
         base_url=settings.embedding_url,
         model=settings.embedding_model,
