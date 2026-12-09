@@ -88,6 +88,8 @@ Embedding identity (`CYBERBRAIN_EMBEDDING_MODEL`, `_DIMENSION`, `_VERSION`) is n
 
 ## Operations maintenance
 
+- `python -m cyberbrain.backup.main backup|restore` produces and consumes a manifest-verified bundle of both canonical collections plus operational SQLite state; the deployment runs it nightly with off-host copy. See [Backup and Restore Runbook](BACKUP_RESTORE_RUNBOOK.md).
+
 - `dream_reviews` supports bounded keyset pagination via `review_cursor`.
 - `review_backlog` diagnostics open the audit database read-only; they approve, delete, or promote nothing.
 - Reason-inbox retirement is explicit owner maintenance, dry-run by default, with replay tombstones.

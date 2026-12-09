@@ -15,6 +15,7 @@ everyday tool use. Specifications define normative contracts without replacing t
 | Evaluate live effectiveness | [Live Evaluation](LIVE_EVALUATION.md) |
 | Migrate to schema V2 | [V2 Migration Runbook](V2_MIGRATION_RUNBOOK.md) |
 | Change the embedding model | [Re-embedding Runbook](REEMBED_RUNBOOK.md) |
+| Back up or restore the deployment | [Backup and Restore Runbook](BACKUP_RESTORE_RUNBOOK.md) |
 | Enable typed relations | [Relation Rollout](RELATION_ROLLOUT.md) |
 | Review priorities | [Plan](../PLAN.md) |
 | Understand a normative contract | [specs/](../specs/) via the [Plan roadmap](../PLAN.md#cognitive-roadmap) — e.g. [Memory Lifecycle](../specs/MEMORY_LIFECYCLE.md), [Tool Contract](../specs/TOOL_CONTRACT.md) |

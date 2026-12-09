@@ -21,6 +21,7 @@ CURRENT_DOC_FILES = {
     "RELATION_ROLLOUT.md",
     "OAUTH_CONNECTOR.md",
     "REEMBED_RUNBOOK.md",
+    "BACKUP_RESTORE_RUNBOOK.md",
 }
 
 REFERENCE_PATTERN = re.compile(r"`([^`]+.(?:md|json|ya?ml))`")
